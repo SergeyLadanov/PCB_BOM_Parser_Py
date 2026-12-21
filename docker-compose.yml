@@ -13,6 +13,9 @@ services:
     ports:
       - 5004:5003
     restart: always
+    environment:
+      - YANDEX_FOLDER_ID
+      - YANDEX_API_KEY
     volumes:
         - /etc/timezone:/etc/timezone:ro
         - /etc/localtime:/etc/localtime:ro

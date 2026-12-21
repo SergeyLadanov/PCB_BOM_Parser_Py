@@ -2,3 +2,4 @@
 .pytest_cache/
 react/node_modules
 static
+.env

@@ -6,6 +6,7 @@ import { ExcelColumnKey, REQUIRED_EXCEL_COLUMN_KEYS } from '../ts/api'
 import { StorageSettings } from '../ts/StorageSettings'
 import MinimumLotSettingsForm from './MinimumLotSettingsForm'
 import { MinimumLotSettings } from '../ts/minimumLots'
+import { Offer } from '../ts/chipdip'
 
 interface ExcelColumnOption {
   key: ExcelColumnKey
@@ -46,6 +47,8 @@ const addRequiredExcelColumns = (
 }
 
 export interface TableRow {
+  Id: number
+  ChipdipQuery: string
   Designator: string
   Name: string
   Type: string
@@ -130,6 +133,7 @@ export function useTableForm(): TableController {
 
 interface TableFormProps {
   form: TableController
+  selectedOffers: Record<number, Offer>
   disabled: boolean
   OnDownloadExcelClick?: (columns: ExcelColumnKey[]) => void
   OnDeleteRows?: (status: 'green' | 'gray', updateSource: boolean) => void
@@ -142,6 +146,7 @@ interface TableFormProps {
 
 function TableForm({
   form,
+  selectedOffers,
   disabled,
   OnDownloadExcelClick,
   OnDeleteRows,
@@ -502,6 +507,18 @@ function TableForm({
                       </td>
                       <td>{item.Quantity.toString()}</td>
                       <td>
+                        {selectedOffers[item.Id] && (
+                          <div>
+                            <a
+                              href={selectedOffers[item.Id].url}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => handleLinkClick(index)}
+                            >
+                              Чип и Дип · карточка
+                            </a>
+                          </div>
+                        )}
                         <LinkArray
                           Links={item.Links}
                           HandleClick={() => handleLinkClick(index)}

@@ -12,6 +12,7 @@ import ManufacturerManager
 from io import BytesIO
 
 import model
+from Stores import chipdip_lookup
 from Components.ReferenceDesignator import is_component_type, is_reference_designator
 
 from openpyxl import Workbook
@@ -138,6 +139,30 @@ def index():
     return render_template('index.html')
 
 
+@app.get('/chipdip')
+def chipdip_config():
+    return {'configured': chipdip_lookup.configured()}
+
+
+@app.post('/chipdip')
+def chipdip_products():
+    if not request.content_length or request.content_length > 65536:
+        return {'error': 'Неверный размер запроса.'}, 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not all(
+        isinstance(data.get(k), str) and 0 < len(data[k].strip()) <= 300
+        for k in ('name', 'query')
+    ):
+        return {'error': 'Укажите наименование и запрос длиной до 300 символов.'}, 400
+    items = data.get('offers')
+    if items is not None and (not isinstance(items, list) or len(items) > 8):
+        return {'error': 'Некорректный список предложений.'}, 400
+    try:
+        return chipdip_lookup.lookup(data['name'].strip(), data['query'].strip(), items)
+    except chipdip_lookup.LookupError as exc:
+        return {'error': str(exc)}, 502
+
+
 @app.route("/version", methods=['GET'])
 def getversion():
     res = { 
@@ -191,6 +216,13 @@ def download_excel():
     data = request.get_json()
     bom = data['bom']
     spec_list = __GetSpec(bom)
+
+    chipdip_urls = data.get('chipdip_urls', [None] * len(spec_list))
+    if not isinstance(chipdip_urls, list) or len(chipdip_urls) != len(spec_list) or any(
+        url is not None and (not isinstance(url, str) or not chipdip_lookup.PRODUCT.fullmatch(url))
+        for url in chipdip_urls
+    ):
+        return {'error': {'message': 'Некорректные ссылки на товары «Чип и Дип».'}}, 400
 
     # Final table quantities already include scaling, reserve and minimum lots.
     final_quantities = data.get('final_quantities')
@@ -266,7 +298,7 @@ def download_excel():
             'manufacturer': parse_res['manufacturer_info']['manufacturer_name'],
             'quantity': int(item['count']),
             'store_elitan': store_links.get('elitan', ''),
-            'store_chipdip': store_links.get('chipdip', ''),
+            'store_chipdip': chipdip_urls[row_number - 1] or store_links.get('chipdip', ''),
             'store_platan': store_links.get('platan', ''),
             'store_promelec': store_links.get('promelec', ''),
             'store_dko_electronshik': store_links.get('dko_electronshik', ''),

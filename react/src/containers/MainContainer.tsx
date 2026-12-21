@@ -3,6 +3,8 @@ import SourceDataForm, { useSourceDataForm } from '../forms/SourceDataForm'
 import $ from 'jquery'
 import ModalForm, { useModalForm } from '../forms/ModalForm'
 import TableForm, { useTableForm, TableRow } from '../forms/TableForm'
+import ChipdipForm from '../forms/ChipdipForm'
+import { Offer } from '../ts/chipdip'
 import { PostingError, usePosting } from '../hooks/usePosting'
 import BomVariationsForm from '../forms/BomVariationsForm'
 import LoadingIndicator from '../components/LoadingIndicator'
@@ -42,6 +44,10 @@ function MainContainer() {
   const [BomParseResult, SetBomParseResult] = useState<ParseResult[]>([])
   const [LastBomRequest, SetLastBomRequest] = useState<BomRequest>()
   const [ShowWarning, SetShowWarning] = useState(false)
+  const [bomRevision, setBomRevision] = useState(0)
+  const [selectedOffers, setSelectedOffers] = useState<Record<number, Offer>>(
+    {}
+  )
 
   const HandleShowWarning = () => {
     if (BomParseResult.length > 0) {
@@ -179,11 +185,15 @@ function MainContainer() {
     SendRequest(API_URL, data)
       .then((value: ParseResult[]) => {
         SetLastBomRequest(data)
+        setBomRevision(revision => revision + 1)
+        setSelectedOffers({})
         SetBomParseResult(value)
         SetShowWarning(false)
         tableForm.Clear()
         value.forEach(item => {
           const Row: TableRow = {
+            Id: item.source_line,
+            ChipdipQuery: item.ru.trim() || item.name.trim(),
             Designator: item.designator,
             Links: item.ordering.map((link: ResultLink) => ({
               OrderLink: link.order_link,
@@ -253,6 +263,7 @@ function MainContainer() {
     const data = {
       ...LastBomRequest,
       final_quantities: BomParseResult.map(item => item.count),
+      chipdip_urls: tableForm.RowArray.map(row => selectedOffers[row.Id]?.url),
       excel_columns: excelColumns
     }
     SetIsLoadingExcel(true)
@@ -429,6 +440,20 @@ function MainContainer() {
           disabled={BomParseResult.length === 0}
         />
         <ModalForm form={modalListForm} csv_link={ApiUrls.DOWNLOAD_CSV_URL} />
+        {tableForm.RowArray.length > 0 && (
+          <ChipdipForm
+            key={bomRevision}
+            selected={selectedOffers}
+            setSelected={setSelectedOffers}
+            parts={tableForm.RowArray.map(row => ({
+              id: row.Id,
+              designator: row.Designator,
+              name: row.Name.trim(),
+              query: row.ChipdipQuery,
+              quantity: row.Quantity
+            }))}
+          />
+        )}
         <ManufacturerSettingsForm
           form={ManSettingsForm}
           OnSmdCerCapManChanged={OnSmdCerCapManChanged}
@@ -437,6 +462,7 @@ function MainContainer() {
         />
         <TableForm
           form={tableForm}
+          selectedOffers={selectedOffers}
           disabled={BomParseResult.length === 0}
           OnDownloadExcelClick={OnDownloadExcelClick}
           OnDeleteRows={OnDeleteRows}

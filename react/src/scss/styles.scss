@@ -126,6 +126,56 @@ body {
   }
 }
 
+.navbar-auth-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem 0.25rem 0.25rem;
+  border: 0;
+  border-radius: 50rem;
+  color: rgba(255, 255, 255, 0.8);
+  background-color: rgba(255, 255, 255, 0.08);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+
+  &:hover,
+  &:focus-visible {
+    color: #fff;
+    background-color: rgba(255, 255, 255, 0.16);
+  }
+
+  &:focus-visible {
+    outline: 0;
+    box-shadow: 0 0 0 0.2rem rgba(255, 255, 255, 0.18);
+  }
+
+  &::after {
+    margin-left: 0.1rem;
+  }
+}
+
+.navbar-auth-avatar {
+  display: inline-flex;
+  flex: 0 0 1.75rem;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background-color: rgba(255, 255, 255, 0.14);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.navbar-user-name {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 body.modal-open .scrollbar-offset-correction {
   // padding-right: 15px;
   padding-right: var(

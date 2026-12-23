@@ -3,8 +3,10 @@ from flask import Flask, Response,render_template, request, make_response, send_
 from functools import wraps
 import json
 import os
+import re
 import sys
 import socket
+import time
 from ParamFilter import FilterObj as Filter
 
 import ManufacturerManager
@@ -13,6 +15,11 @@ from io import BytesIO
 
 import model
 from Stores import chipdip_lookup
+from Stores.ai import config as ai_config
+from Stores.ai import credentials as ai_credentials
+from Stores.ai import registry as ai_registry
+from Stores.ai import service as ai_service
+from Stores.ai.errors import LookupError as AiLookupError
 from Components.ReferenceDesignator import is_component_type, is_reference_designator
 
 from openpyxl import Workbook
@@ -77,6 +84,16 @@ DEFAULT_EXCEL_COLUMN_KEYS = {column["key"] for column in EXCEL_COLUMNS}
 REQUIRED_EXCEL_COLUMN_KEYS = {
     column["key"] for column in EXCEL_COLUMNS if column.get("required")
 }
+STORE_COLUMNS = {
+    column["key"][len("store_"):]: column["key"]
+    for column in EXCEL_COLUMNS
+    if column["key"].startswith("store_")
+}
+
+AI_MAX_BODY = 65536
+AI_MAX_OFFERS = 10
+AI_MAX_TEXT = 300
+CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
 
 def __ParseSpecRow(row):
@@ -131,7 +148,86 @@ def __GetSpec(data):
 
     return result
 
-    
+
+def __AiError(exc):
+    return {'error': str(exc)}, getattr(exc, 'status', 502)
+
+
+def __Text(value, limit=AI_MAX_TEXT):
+    return (
+        isinstance(value, str)
+        and 0 < len(value.strip()) <= limit
+        and CONTROL_CHARS.search(value) is None
+    )
+
+
+def __Offers(value):
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > AI_MAX_OFFERS:
+        return False
+    result = []
+    for item in value:
+        if not isinstance(item, dict):
+            return False
+        if not all(
+            isinstance(item.get(key), str) for key in ('url', 'title', 'info')
+        ):
+            return False
+        url = item.get('url', '').strip()
+        title = ' '.join(item.get('title', '').split())
+        info = ' '.join(item.get('info', '').split())
+        if len(url) > 2048 or len(title) > 250 or len(info) > 350:
+            return False
+        result.append({'url': url, 'title': title, 'info': info})
+    return result
+
+
+def __StoreUrls(data, count):
+    """Validate store_urls and the legacy chipdip_urls list for Excel export."""
+    store_urls = data.get('store_urls')
+    selected = {}
+    if store_urls is not None:
+        if not isinstance(store_urls, dict):
+            return None, 'Некорректные ссылки на товары.'
+        for store, urls in store_urls.items():
+            if not isinstance(store, str) or store not in STORE_COLUMNS:
+                return None, 'Неизвестный магазин в ссылках на товары.'
+            if not isinstance(urls, list) or len(urls) != count:
+                return None, 'Некорректные ссылки на товары.'
+            try:
+                provider = ai_registry.get(store)
+            except AiLookupError:
+                return None, 'Неизвестный магазин в ссылках на товары.'
+            if any(
+                url is not None and not provider.validate_url(url)
+                for url in urls
+            ):
+                return None, (
+                    'Некорректные ссылки на товары магазина «{}».'.format(
+                        provider.store
+                    )
+                )
+            selected[store] = urls
+
+    legacy = data.get('chipdip_urls')
+    if legacy is not None and 'chipdip' not in selected:
+        if (
+            not isinstance(legacy, list)
+            or len(legacy) != count
+            or any(
+                url is not None
+                and (
+                    not isinstance(url, str)
+                    or not chipdip_lookup.PRODUCT.fullmatch(url)
+                )
+                for url in legacy
+            )
+        ):
+            return None, 'Некорректные ссылки на товары «Чип и Дип».'
+        selected['chipdip'] = legacy
+
+    return selected, None
 
 
 @app.route("/")
@@ -141,26 +237,91 @@ def index():
 
 @app.get('/chipdip')
 def chipdip_config():
-    return {'configured': chipdip_lookup.configured()}
+    return {'configured': ai_credentials.resolve(request) is not None}
+
+
+@app.get('/ai/status')
+def ai_status():
+    return {
+        'enabled': ai_config.enabled(),
+        'server_configured': ai_credentials.resolve(None) is not None,
+        'request_key': ai_credentials.has_request_key(request),
+        'stores': ai_registry.enabled_stores(),
+        'model': ai_config.model(),
+    }
+
+
+@app.post('/ai/verify')
+def ai_verify():
+    credentials = ai_credentials.resolve(request)
+    if credentials is None:
+        return {'error': 'Укажите API-ключ и каталог AI Studio.'}, 401
+    try:
+        return {'ok': True, 'model': ai_service.verify(credentials)}
+    except AiLookupError as exc:
+        return __AiError(exc)
+
+
+def __lookup(store=None):
+    if not request.content_length or request.content_length > AI_MAX_BODY:
+        return {'error': 'Неверный размер запроса.'}, 400
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {
+            'error': 'Укажите наименование и запрос длиной до 300 символов.'
+        }, 400
+    selected_store = store or data.get('store', ai_config.DEFAULT_STORE)
+    if not isinstance(selected_store, str) or not 0 < len(selected_store) <= 50:
+        return {'error': 'Укажите магазин.'}, 400
+    if not all(__Text(data.get(key)) for key in ('name', 'query')):
+        return {
+            'error': 'Укажите наименование и запрос длиной до 300 символов.'
+        }, 400
+    items = __Offers(data.get('offers'))
+    if items is False:
+        return {'error': 'Некорректный список предложений.'}, 400
+    credentials = ai_credentials.resolve(request)
+    started = time.monotonic()
+    if items is None and credentials is None:
+        return {
+            'error': (
+                'Укажите API-ключ и каталог AI Studio '
+                'или установите расширение.'
+            )
+        }, 401
+    try:
+        result = ai_service.lookup(
+            selected_store,
+            data['name'].strip(),
+            data['query'].strip(),
+            items,
+            credentials,
+        )
+    except AiLookupError as exc:
+        return __AiError(exc)
+
+
+    app.logger.info(
+        'event=ai_lookup store=%s cached=%s candidates=%d recommended=%d '
+        'match=%s latency_ms=%d',
+        result['store'],
+        result['cached'],
+        len(result['offers']),
+        1 if result['recommended'] else 0,
+        result['match'],
+        (time.monotonic() - started) * 1000,
+    )
+    return result
 
 
 @app.post('/chipdip')
 def chipdip_products():
-    if not request.content_length or request.content_length > 65536:
-        return {'error': 'Неверный размер запроса.'}, 400
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not all(
-        isinstance(data.get(k), str) and 0 < len(data[k].strip()) <= 300
-        for k in ('name', 'query')
-    ):
-        return {'error': 'Укажите наименование и запрос длиной до 300 символов.'}, 400
-    items = data.get('offers')
-    if items is not None and (not isinstance(items, list) or len(items) > 8):
-        return {'error': 'Некорректный список предложений.'}, 400
-    try:
-        return chipdip_lookup.lookup(data['name'].strip(), data['query'].strip(), items)
-    except chipdip_lookup.LookupError as exc:
-        return {'error': str(exc)}, 502
+    return __lookup(ai_config.DEFAULT_STORE)
+
+
+@app.post('/ai/lookup')
+def ai_lookup():
+    return __lookup()
 
 
 @app.route("/version", methods=['GET'])
@@ -217,12 +378,9 @@ def download_excel():
     bom = data['bom']
     spec_list = __GetSpec(bom)
 
-    chipdip_urls = data.get('chipdip_urls', [None] * len(spec_list))
-    if not isinstance(chipdip_urls, list) or len(chipdip_urls) != len(spec_list) or any(
-        url is not None and (not isinstance(url, str) or not chipdip_lookup.PRODUCT.fullmatch(url))
-        for url in chipdip_urls
-    ):
-        return {'error': {'message': 'Некорректные ссылки на товары «Чип и Дип».'}}, 400
+    store_urls, error = __StoreUrls(data, len(spec_list))
+    if error is not None:
+        return {'error': {'message': error}}, 400
 
     # Final table quantities already include scaling, reserve and minimum lots.
     final_quantities = data.get('final_quantities')
@@ -297,12 +455,13 @@ def download_excel():
             'manufacturer_part_name': parse_res['manufacturer_info']['component_name'],
             'manufacturer': parse_res['manufacturer_info']['manufacturer_name'],
             'quantity': int(item['count']),
-            'store_elitan': store_links.get('elitan', ''),
-            'store_chipdip': chipdip_urls[row_number - 1] or store_links.get('chipdip', ''),
-            'store_platan': store_links.get('platan', ''),
-            'store_promelec': store_links.get('promelec', ''),
-            'store_dko_electronshik': store_links.get('dko_electronshik', ''),
         }
+        for store, column_key in STORE_COLUMNS.items():
+            selected = store_urls.get(store)
+            values[column_key] = (
+                (selected[row_number - 1] if selected else None)
+                or store_links.get(store, '')
+            )
         ws.append([values[column['key']] for column in selected_columns])
         row_number += 1
 

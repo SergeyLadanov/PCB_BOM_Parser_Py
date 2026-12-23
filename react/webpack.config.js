@@ -27,6 +27,7 @@ module.exports = (env, argv) => {
           context: [
             '/bom_data',
             '/chipdip',
+            '/ai',
             '/version',
             '/download',
             '/download_excel',

@@ -7,6 +7,9 @@ import pytest
 from openpyxl import load_workbook
 
 from Stores import chipdip_lookup as lookup
+from Stores.ai import model as ai_model
+from Stores.ai import service as ai_service
+from Stores.ai import transport
 from tests.test_bom_processing import make_json
 from web_controller import app
 
@@ -17,11 +20,30 @@ PART = {'name': MPN, 'query': MPN}
 OFFER = {'title': MPN, 'url': URL, 'info': 'ST Microelectronics'}
 
 
+def api_offer(**values):
+    return {
+        'id': 1,
+        'url': URL,
+        'title': MPN,
+        'info': 'ST Microelectronics',
+        'mpn': MPN,
+        'price': None,
+        'stock': None,
+        'min_lot': None,
+        'step': None,
+        **values,
+    }
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.delenv('YANDEX_API_KEY', raising=False)
     monkeypatch.delenv('YANDEX_FOLDER_ID', raising=False)
-    monkeypatch.setattr(lookup, 'urlopen', lambda *a, **kw: pytest.fail('unexpected network'))
+    monkeypatch.delenv('AI_DAILY_LIMIT', raising=False)
+    monkeypatch.delenv('AI_CACHE_TTL', raising=False)
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: pytest.fail('unexpected network'))
+    ai_service.reset_cache()
+    ai_service.reset_usage()
     with app.test_client() as client:
         yield client
 
@@ -50,7 +72,7 @@ def test_search_and_model(client, monkeypatch):
         assert req.get_header('Authorization') == 'Api-Key test-key'
         body = json.loads(req.data)
         assert timeout > 0
-        if req.full_url == lookup.SEARCH_URL:
+        if req.full_url == transport.SEARCH_URL:
             assert body['query']['queryText'] == MPN + ' site:www.chipdip.ru'
             assert body['folderId'] == 'folder'
             result = {'rawData': b64encode(xml.encode()).decode()}
@@ -58,24 +80,37 @@ def test_search_and_model(client, monkeypatch):
             assert body['model'] == 'gpt://folder/yandexgpt/latest'
             assert URL not in str(body)
             assert 'quantity' not in str(body)
-            result = completion('{"id":1}')
+            result = completion('{"id":1,"match":"exact","reason":"Артикул совпадает"}')
         return BytesIO(json.dumps(result).encode())
 
-    monkeypatch.setattr(lookup, 'urlopen', respond)
+    monkeypatch.setattr(transport, 'urlopen', respond)
     assert client.get('/chipdip').json == {'configured': True}
     res = client.post('/chipdip', json={**PART, 'quantity': 2, 'designator': 'DD1'})
     assert res.json == {
-        'offers': [{'url': URL, 'title': MPN + ', МК', 'info': 'Бренд ST'}],
+        'store': 'chipdip',
+        'offers': [api_offer(title=MPN + ', МК', info='Бренд ST')],
         'recommended': URL,
+        'match': 'exact',
+        'reason': 'Артикул совпадает',
+        'cached': False,
+        'warning': None,
     }
-    assert calls == [lookup.SEARCH_URL, lookup.MODEL_URL]
+    assert calls == [transport.SEARCH_URL, transport.MODEL_URL]
 
 
 def test_extension_without_key(client):
     assert client.get('/chipdip').json == {'configured': False}
-    assert client.post('/chipdip', json=PART).status_code == 502
+    assert client.post('/chipdip', json=PART).status_code == 401
     res = client.post('/chipdip', json={**PART, 'offers': [OFFER]})
-    assert res.json == {'offers': [OFFER], 'recommended': None}
+    assert res.json == {
+        'store': 'chipdip',
+        'offers': [api_offer()],
+        'recommended': None,
+        'match': 'unknown',
+        'reason': '',
+        'cached': False,
+        'warning': None,
+    }
 
 
 @pytest.mark.parametrize('url', [
@@ -86,7 +121,8 @@ def test_extension_without_key(client):
 def test_reject_non_products(client, monkeypatch, url):
     enable(monkeypatch)
     result = client.post('/chipdip', json={**PART, 'offers': [{**OFFER, 'url': url}]})
-    assert result.json == {'offers': [], 'recommended': None}
+    assert result.json['offers'] == []
+    assert result.json['recommended'] is None
     data = make_json(MPN + ';1')
     assert client.post('/download_excel', json={**data, 'chipdip_urls': [url]}).status_code == 400
 
@@ -94,9 +130,14 @@ def test_reject_non_products(client, monkeypatch, url):
 @pytest.mark.parametrize('value', ['null', 'bad', 'true', '99', '-1', '"https://example.com"'])
 def test_invalid_recommendation_keeps_real_offers(client, monkeypatch, value):
     enable(monkeypatch)
-    monkeypatch.setattr(lookup, '_post', lambda *_: completion('{"id":' + value + '}'))
+    monkeypatch.setattr(
+        ai_model.transport,
+        'post',
+        lambda *_args, **_kwargs: completion('{"id":' + value + '}'),
+    )
     result = client.post('/chipdip', json={**PART, 'offers': [OFFER]}).json
-    assert result['offers'] == [OFFER] and result['recommended'] is None
+    assert result['offers'] == [api_offer()]
+    assert result['recommended'] is None
     assert result['warning']
 
 
@@ -105,29 +146,32 @@ def test_full_part_number_without_cloud(client, mpn):
     titles = [mpn + 'TR', mpn + '-1', 'X' + mpn, mpn.lower() + ', описание']
     offers = [dict(OFFER, title=title) for title in titles]
     result = client.post('/chipdip', json={'name': mpn, 'query': mpn, 'offers': offers}).json
-    assert result['offers'] == [offers[-1]]
+    assert [offer['url'] for offer in result['offers']] == [offers[-1]['url']]
+    assert result['offers'][0]['mpn'] == mpn
 
 
 def test_parameter_search_keeps_candidates_for_review(client):
     part = {'name': '10k 1% 0603', 'query': '10кОм 1% 0603'}
     offer = dict(OFFER, title='RC0603FR-0710KL, резистор 10 кОм 1%')
-    assert client.post('/chipdip', json={**part, 'offers': [offer]}).json['offers'] == [offer]
+    result = client.post('/chipdip', json={**part, 'offers': [offer]}).json
+    assert [item['title'] for item in result['offers']] == [offer['title']]
+    assert result['offers'][0]['mpn'] is None
 
 
 def test_provider_failure(client, monkeypatch):
     enable(monkeypatch)
 
     def fail(*args, **kwargs):
-        raise HTTPError(lookup.MODEL_URL, 403, 'test-key', {}, None)
+        raise HTTPError(transport.MODEL_URL, 403, 'test-key', {}, None)
 
-    monkeypatch.setattr(lookup, 'urlopen', fail)
+    monkeypatch.setattr(transport, 'urlopen', fail)
     for offers in (None, [OFFER]):
         response = client.post('/chipdip', json={**PART, 'offers': offers})
-        assert response.status_code == (200 if offers else 502)
+        assert response.status_code == (200 if offers else 401)
         assert b'test-key' not in response.data
 
 
-@pytest.mark.parametrize('payload', [[], {}, {**PART, 'query': ' '}, {**PART, 'offers': [OFFER]*9}])
+@pytest.mark.parametrize('payload', [[], {}, {**PART, 'query': ' '}, {**PART, 'offers': [OFFER]*11}])
 def test_invalid_inputs(client, payload):
     assert client.post('/chipdip', json=payload).status_code == 400
 

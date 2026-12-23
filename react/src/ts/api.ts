@@ -2,7 +2,10 @@ export enum ApiUrls {
   API_URL = './bom_data',
   DOWNLOAD_CSV_URL = './download_csv',
   DOWNLOAD_EXCEL_URL = './download_excel',
-  MANUFACTURERS_LIST_URL = './get_manufacturers_info'
+  MANUFACTURERS_LIST_URL = './get_manufacturers_info',
+  AI_STATUS_URL = './ai/status',
+  AI_VERIFY_URL = './ai/verify',
+  AI_LOOKUP_URL = './ai/lookup'
 }
 
 export interface ResFilter {

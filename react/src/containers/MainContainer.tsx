@@ -264,6 +264,11 @@ function MainContainer() {
       ...LastBomRequest,
       final_quantities: BomParseResult.map(item => item.count),
       chipdip_urls: tableForm.RowArray.map(row => selectedOffers[row.Id]?.url),
+      store_urls: {
+        chipdip: tableForm.RowArray.map(
+          row => selectedOffers[row.Id]?.url ?? null
+        )
+      },
       excel_columns: excelColumns
     }
     SetIsLoadingExcel(true)

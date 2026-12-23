@@ -1,15 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  advisedOffers,
+  AiStatus,
+  aiStatus,
   collectCart,
   extensionRequest,
   groupParts,
   lookup,
   Lookup,
+  MATCH_LABELS,
+  Match,
   Offer,
   Part,
   partNumber,
   specLine
 } from '../ts/chipdip'
+import { AuthStorage } from '../ts/auth'
 
 interface Props {
   parts: Part[]
@@ -19,22 +25,49 @@ interface Props {
 
 const limit = 10
 
+function MatchBadge({ match }: { match?: Match }) {
+  if (!match) return null
+  const style =
+    match === 'exact'
+      ? 'text-bg-success'
+      : match === 'analog'
+        ? 'text-bg-warning'
+        : 'text-bg-secondary'
+  return (
+    <span className={'badge ms-1 ' + style}>ИИ: {MATCH_LABELS[match]}</span>
+  )
+}
+
 export default function ChipdipForm({ parts, selected, setSelected }: Props) {
-  const [cloud, setCloud] = useState<boolean | null>(null)
+  const auth = useMemo(() => new AuthStorage(), [])
+  const [status, setStatus] = useState<AiStatus | null>(null)
   const [results, setResults] = useState<Record<number, Lookup>>({})
   const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
   const [cartStatus, setCartStatus] = useState<Record<string, string>>({})
+  const [paid, setPaid] = useState(0)
+  const [cached, setCached] = useState(0)
   const controller = useRef<AbortController>()
   const extension = document.documentElement.dataset.chipdip === '1'
 
   useEffect(() => {
-    fetch('./chipdip')
-      .then(r => r.json())
-      .then(data => setCloud(!!data.configured))
-      .catch(() => setCloud(false))
+    const headers = new AuthStorage().Headers()
+    aiStatus(headers)
+      .then(setStatus)
+      .catch(() => setStatus(null))
     return () => controller.current?.abort()
   }, [])
+
+  const keyConfigured =
+    !!auth.ApiKey ||
+    !!status?.server_configured ||
+    Object.keys(auth.Headers()).length > 0
+  const available = !!status?.enabled && (extension || keyConfigured)
+  const keyMode = auth.ApiKey
+    ? 'браузера'
+    : status?.server_configured
+      ? 'сервера'
+      : 'не настроено'
 
   const pending = groupParts(
     parts.filter(p => !results[p.id] && p.quantity > 0)
@@ -45,9 +78,17 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
     : parts.filter(p => p.quantity > 0).map(p => specLine(p.query, p.quantity))
   const text = spec.join('\n')
   const specRef = useRef<HTMLTextAreaElement>(null)
+  const advised = advisedOffers(parts, results, selected)
+  const advisedCount = parts.filter(
+    part => advised[part.id] && !selected[part.id]
+  ).length
+  const estimatedCalls = keyConfigured
+    ? pending.length * (extension ? 1 : 2)
+    : 0
 
   const search = async (groups: Part[][]) => {
     const task = new AbortController()
+    const headers = new AuthStorage().Headers()
     controller.current = task
     setBusy('Поиск в каталоге…')
     setNotice('')
@@ -61,7 +102,12 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
       for (const [index, group] of groups.entries()) {
         if (task.signal.aborted) break
         setBusy('Подбор ' + (index + 1) + ' из ' + groups.length)
-        const result = await lookup(group[0], offers?.[index], task.signal)
+        const result = await lookup(
+          group[0],
+          offers?.[index],
+          task.signal,
+          headers
+        )
         setResults(prev => {
           const next = { ...prev }
           group.forEach(p => {
@@ -69,11 +115,19 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
           })
           return next
         })
+        if (result.cached) {
+          setCached(value => value + 1)
+        } else if (!offers || keyConfigured) {
+          setPaid(value => value + 1)
+        }
         if (result.warning) {
           setNotice(result.warning)
           break
         }
       }
+      aiStatus(headers)
+        .then(setStatus)
+        .catch(() => undefined)
     } catch (err) {
       if (!task.signal.aborted) setNotice((err as Error).message)
     } finally {
@@ -81,17 +135,31 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
     }
   }
 
+  const selectAdvised = () => {
+    if (!advisedCount) return
+    if (
+      !window.confirm(
+        'Выбрать рекомендации ИИ для ' +
+          advisedCount +
+          ' строк? Проверьте карточки и параметры перед корзиной.'
+      )
+    )
+      return
+    setSelected(advised)
+    setNotice('Выбраны рекомендации ИИ. Проверьте ссылки в таблице.')
+  }
+
   const add = async () => {
+    if (!cart) return
     setBusy('Добавление в корзину…')
     setNotice('')
     try {
       const statuses = await extensionRequest<string>('cart', cart)
-      setCartStatus(prev => ({
-        ...prev,
-        ...Object.fromEntries(
-          cart.map((item, i) => [item.url, statuses[i] || 'Пропущено'])
-        )
-      }))
+      const next = { ...cartStatus }
+      cart.forEach((item, i) => {
+        next[item.url] = statuses[i] || 'Пропущено'
+      })
+      setCartStatus(next)
     } catch (err) {
       setNotice((err as Error).message)
     } finally {
@@ -113,30 +181,65 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
 
   return (
     <details className="border rounded p-3 my-3">
-      <summary className="fw-semibold">Чип и Дип · Подбор и корзина</summary>
+      <summary className="fw-semibold">ИИ-подбор · Чип и Дип</summary>
       <div className="mt-2 small">
         {extension
           ? 'Поиск через расширение в каталоге магазина. '
           : 'Для прямого добавления товаров установите локальное расширение из папки chipdip-extension (см. README). '}
-        {cloud
-          ? 'По кнопке поиска наименования и предложения отправляются в Яндекс. Запросы могут быть платными. Проверьте рекомендации YandexGPT перед выбором.'
-          : 'Для ИИ-подбора задайте на сервере YANDEX_FOLDER_ID и YANDEX_API_KEY. Доступен импорт спецификации.'}
+        {!status
+          ? 'Статус ИИ недоступен: проверьте связь с сервером. Поисковые ссылки и экспорт Excel работают.'
+          : !status.enabled
+            ? 'ИИ-подбор отключён на сервере. Доступны поисковые ссылки и импорт спецификации.'
+            : keyConfigured
+              ? 'Наименование, запрос и предложения отправляются в Yandex AI Studio. Запросы могут быть платными. Проверьте рекомендации перед выбором.'
+              : 'Введите API-ключ и каталог в меню «Войти» или задайте ключ на сервере. Без ключа доступны импорт спецификации и подсказки расширения.'}
       </div>
+      {status && (
+        <div className="small text-body-secondary my-2 text-break">
+          Провайдер: Yandex AI Studio · Модель: {status.model} · Ключ: {keyMode}{' '}
+          · Платных запросов: {paid} · из кэша: {cached}
+        </div>
+      )}
       <div role="status" className="my-2 text-break">
         {busy || notice}
       </div>
       <fieldset disabled={!!busy}>
-        {(extension || cloud) && (
+        {available && (
           <>
             <button
               className="btn btn-sm btn-primary"
-              disabled={!pending.length || cloud === null}
+              disabled={!pending.length || status === null}
               onClick={() => search(pending)}
+              title={
+                estimatedCalls
+                  ? 'До ' + estimatedCalls + ' платных обращений'
+                  : undefined
+              }
             >
               {pending.length
                 ? 'Найти карточки (' + pending.length + ')'
                 : 'Поиск завершён'}
             </button>
+            {pending.length > 0 && (
+              <span className="small text-body-secondary ms-2">
+                {estimatedCalls
+                  ? 'До ' + estimatedCalls + ' платных обращений без кэша'
+                  : 'Без ключа платных обращений нет'}
+              </span>
+            )}
+            {!extension && pending.length > 0 && (
+              <span className="small text-body-secondary ms-2">
+                (лимит 10 групп за раз)
+              </span>
+            )}
+            {advisedCount > 0 && (
+              <button
+                className="btn btn-sm btn-outline-primary ms-2"
+                onClick={selectAdvised}
+              >
+                Выбрать совет ИИ ({advisedCount})
+              </button>
+            )}
             <div className="table-responsive">
               <table className="table table-sm align-middle mt-2">
                 <thead>
@@ -149,6 +252,8 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                 <tbody>
                   {parts.map(part => {
                     const result = results[part.id]
+                    const isRecommended = (offer: Offer) =>
+                      result?.recommended === offer.url
                     return (
                       <tr key={part.id}>
                         <td>
@@ -170,8 +275,21 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                           {result && !result.offers.length && (
                             <span>Карточки не найдены. </span>
                           )}
+                          {result?.match === 'analog' && (
+                            <div className="small text-warning-emphasis">
+                              ИИ предлагает аналог: проверьте параметры.
+                            </div>
+                          )}
                           {result?.offers.map(offer => (
-                            <div className="mb-1" key={offer.url}>
+                            <div
+                              className={
+                                'mb-1' +
+                                (isRecommended(offer)
+                                  ? ' border-start border-3 border-primary ps-2'
+                                  : '')
+                              }
+                              key={offer.url}
+                            >
                               <input
                                 className="form-check-input me-2"
                                 type="checkbox"
@@ -179,12 +297,13 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                                 disabled={part.quantity <= 0}
                                 aria-label={'Выбрать ' + offer.title}
                                 onChange={e => {
-                                  setSelected({
-                                    ...selected,
-                                    [part.id]: e.target.checked
-                                      ? offer
-                                      : undefined
-                                  })
+                                  const next = { ...selected }
+                                  if (e.target.checked) {
+                                    next[part.id] = offer
+                                  } else {
+                                    delete next[part.id]
+                                  }
+                                  setSelected(next)
                                   setNotice('')
                                 }}
                               />
@@ -195,19 +314,36 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                               >
                                 {offer.title}
                               </a>
-                              {result.recommended === offer.url && (
+                              {isRecommended(offer) && (
                                 <span className="badge text-bg-primary ms-1">
-                                  Совет YandexGPT
+                                  Совет ИИ
                                 </span>
+                              )}
+                              {isRecommended(offer) && (
+                                <MatchBadge match={result?.match} />
                               )}
                               <div className="small text-body-secondary ms-4">
                                 {offer.info}
+                                {offer.mpn && <> · арт. {offer.mpn}</>}
+                                {offer.price != null && <> · {offer.price} ₽</>}
+                                {offer.stock && <> · {offer.stock}</>}
+                                {offer.min_lot != null && (
+                                  <> · партия от {offer.min_lot}</>
+                                )}
+                                {offer.step != null && offer.step > 1 && (
+                                  <> · кратность {offer.step}</>
+                                )}
                               </div>
                             </div>
                           ))}
+                          {result?.reason && (
+                            <div className="small text-body-secondary">
+                              Совет ИИ: {result.reason}
+                            </div>
+                          )}
                           <button
                             className="btn btn-sm btn-outline-secondary"
-                            disabled={!!selected[part.id] || cloud === null}
+                            disabled={!available || !!selected[part.id]}
                             onClick={() => search([[part]])}
                           >
                             {result ? 'Повторить' : 'Найти'}

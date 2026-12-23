@@ -16,6 +16,11 @@ services:
     environment:
       - YANDEX_FOLDER_ID
       - YANDEX_API_KEY
+      - AI_ENABLED
+      - AI_STORES
+      - AI_MODEL
+      - AI_DAILY_LIMIT
+      - AI_CACHE_TTL
     volumes:
         - /etc/timezone:/etc/timezone:ro
         - /etc/localtime:/etc/localtime:ro

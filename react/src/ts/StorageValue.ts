@@ -1,14 +1,16 @@
 export class StorageValue<T> {
   private Key: string = ''
   private Value: T
+  private Storage: Storage
 
-  constructor(key: string, init_value: T) {
+  constructor(key: string, init_value: T, storage: Storage = localStorage) {
     this.Key = key
     this.Value = init_value
+    this.Storage = storage
   }
 
   get Val() {
-    const Temp = localStorage.getItem(this.Key)
+    const Temp = this.Storage.getItem(this.Key)
 
     if (Temp) {
       if (typeof this.Value == 'number') {
@@ -29,10 +31,10 @@ export class StorageValue<T> {
   }
 
   set Val(new_val: T) {
-    localStorage.setItem(this.Key, String(new_val))
+    this.Storage.setItem(this.Key, String(new_val))
   }
 
   Clear() {
-    localStorage.removeItem(this.Key)
+    this.Storage.removeItem(this.Key)
   }
 }

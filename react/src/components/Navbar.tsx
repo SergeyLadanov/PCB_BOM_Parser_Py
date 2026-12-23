@@ -11,12 +11,19 @@ interface FormData {
   Version: string
   UserName: string
   ApiKey: string
+  FolderId: string
+  Remember: boolean
   IsAuthorized: boolean
 }
 
 interface FormController extends FormData {
   SetVersion: (value: string) => void
-  SignIn: (userName: string, apiKey: string) => boolean
+  SignIn: (
+    userName: string,
+    apiKey: string,
+    folderId: string,
+    remember: boolean
+  ) => boolean
   SignOut: () => void
 }
 
@@ -30,6 +37,8 @@ export function useNavbar(): FormController {
     Version: '',
     UserName: auth.UserName,
     ApiKey: auth.ApiKey,
+    FolderId: auth.FolderId,
+    Remember: auth.Remember,
     IsAuthorized: auth.IsAuthorized
   }))
 
@@ -37,13 +46,20 @@ export function useNavbar(): FormController {
     ...formState,
     SetVersion: (value: string) =>
       setFormData(prev => ({ ...prev, Version: value })),
-    SignIn: (userName: string, apiKey: string) => {
-      if (!auth.Save(userName, apiKey)) return false
+    SignIn: (
+      userName: string,
+      apiKey: string,
+      folderId: string,
+      remember: boolean
+    ) => {
+      if (!auth.Save(userName, apiKey, folderId, remember)) return false
 
       setFormData(prev => ({
         ...prev,
         UserName: auth.UserName,
         ApiKey: auth.ApiKey,
+        FolderId: auth.FolderId,
+        Remember: auth.Remember,
         IsAuthorized: auth.IsAuthorized
       }))
 
@@ -55,6 +71,8 @@ export function useNavbar(): FormController {
         ...prev,
         UserName: '',
         ApiKey: '',
+        FolderId: '',
+        Remember: true,
         IsAuthorized: false
       }))
     }
@@ -109,8 +127,13 @@ function Navbar({ form }: FormProps) {
     })
   })
 
-  const OnAuthSubmit = (userName: string, apiKey: string) => {
-    if (form.SignIn(userName, apiKey)) {
+  const OnAuthSubmit = (
+    userName: string,
+    apiKey: string,
+    folderId: string,
+    remember: boolean
+  ) => {
+    if (form.SignIn(userName, apiKey, folderId, remember)) {
       SetShowAuthModal(false)
     }
   }
@@ -146,6 +169,14 @@ function Navbar({ form }: FormProps) {
                   <span className="navbar-user-name">{form.UserName}</span>
                 </button>
                 <ul className="dropdown-menu dropdown-menu-end">
+                  <li>
+                    <span className="dropdown-item-text small text-body-secondary">
+                      Ключ браузера
+                    </span>
+                  </li>
+                  <li>
+                    <hr className="dropdown-divider" />
+                  </li>
                   <li>
                     <button
                       type="button"
@@ -188,6 +219,8 @@ function Navbar({ form }: FormProps) {
         show={showAuthModal}
         initialUserName={form.UserName}
         initialApiKey={form.ApiKey}
+        initialFolderId={form.FolderId}
+        initialRemember={form.Remember}
         onHide={() => SetShowAuthModal(false)}
         onSubmit={OnAuthSubmit}
       />

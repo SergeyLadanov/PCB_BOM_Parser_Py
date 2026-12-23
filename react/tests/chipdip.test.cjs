@@ -61,6 +61,59 @@ test('separate offers for same MPN and invalid cart quantities', () => {
   }
 })
 
+test('AI advice fills only rows without a manual choice', () => {
+  const second = { url: url + '2', title: 'second' }
+  const results = {
+    1: { offers: [offer], recommended: url },
+    3: { offers: [second], recommended: url + '2' },
+    4: { offers: [offer], recommended: null }
+  }
+  const advised = api.advisedOffers(parts, results, { 3: offer })
+  assert.deepEqual(advised, { 1: offer, 3: offer })
+  assert.deepEqual(
+    api.advisedOffers([{ ...parts[0], quantity: 0 }], results, {}),
+    {}
+  )
+})
+
+test('lookup sends store, headers and reports limit errors', async () => {
+  const calls = []
+  global.fetch = async (requestUrl, init) => {
+    calls.push([requestUrl, init])
+    return { ok: true, json: async () => ({ offers: [], recommended: null }) }
+  }
+  await api.lookup(parts[0], undefined, new AbortController().signal, {
+    'X-AI-Api-Key': 'secret'
+  })
+  assert.equal(calls[0][0], './ai/lookup')
+  assert.equal(calls[0][1].headers['X-AI-Api-Key'], 'secret')
+  assert.deepEqual(JSON.parse(calls[0][1].body), {
+    store: 'chipdip',
+    name: 'STM32H743ZIT6',
+    query: 'STM32H743ZIT6'
+  })
+
+  global.fetch = async () => ({
+    ok: false,
+    status: 401,
+    json: async () => ({ error: 'bad key' })
+  })
+  await assert.rejects(
+    api.lookup(parts[0], [], new AbortController().signal),
+    /API-ключ/
+  )
+
+  global.fetch = async () => ({
+    ok: false,
+    status: 429,
+    json: async () => ({})
+  })
+  await assert.rejects(
+    api.lookup(parts[0], [], new AbortController().signal),
+    /лимит/
+  )
+})
+
 const worker = fs.readFileSync(
   path.join(__dirname, '../../chipdip-extension/worker.js'),
   'utf8'

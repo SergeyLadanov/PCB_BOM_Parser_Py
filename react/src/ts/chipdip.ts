@@ -1,13 +1,37 @@
+export const AI_STATUS_URL = './ai/status'
+export const AI_VERIFY_URL = './ai/verify'
+export const AI_LOOKUP_URL = './ai/lookup'
+
 export interface Offer {
+  id?: number
   title: string
   url: string
   info: string
+  mpn?: string | null
+  price?: number | null
+  stock?: string | null
+  min_lot?: number | null
+  step?: number | null
 }
 
+export type Match = 'exact' | 'analog' | 'unknown'
+
 export interface Lookup {
+  store?: string
   offers: Offer[]
-  recommended?: string
-  warning?: string
+  recommended?: string | null
+  match?: Match
+  reason?: string
+  cached?: boolean
+  warning?: string | null
+}
+
+export interface AiStatus {
+  enabled: boolean
+  server_configured: boolean
+  request_key: boolean
+  stores: string[]
+  model: string
 }
 
 export interface Part {
@@ -16,6 +40,12 @@ export interface Part {
   name: string
   query: string
   quantity: number
+}
+
+export const MATCH_LABELS: Record<Match, string> = {
+  exact: 'точное совпадение',
+  analog: 'аналог',
+  unknown: 'не определено'
 }
 
 export const groupParts = (parts: Part[]) => {
@@ -49,11 +79,48 @@ export function collectCart(parts: Part[], selected: Record<number, Offer>) {
   return Array.from(cart.values())
 }
 
+/**
+ * Возвращает выбор с добавленными рекомендациями ИИ для всех строк,
+ * где пользователь ещё ничего не выбрал.
+ */
+export function advisedOffers(
+  parts: Part[],
+  results: Record<number, Lookup>,
+  selected: Record<number, Offer>
+): Record<number, Offer> {
+  const next = { ...selected }
+  for (const part of parts) {
+    if (part.quantity <= 0 || next[part.id]) continue
+    const result = results[part.id]
+    if (!result?.recommended) continue
+    const offer = result.offers.find(item => item.url === result.recommended)
+    if (offer) next[part.id] = offer
+  }
+  return next
+}
+
 export const specLine = (name: string, quantity: number) =>
   name.replace(/[\r\n\t]+/g, ' ').trim() + '\t' + quantity
 
 export const partNumber = (title: string) =>
   title.split(/,\s+|\s+[|–—]\s+/)[0].trim()
+
+function errorMessage(status: number, fallback: string) {
+  if (status === 401)
+    return 'Проверьте API-ключ, каталог и права доступа. Ключ можно ввести в меню «Войти».'
+  if (status === 429) return 'Достигнут лимит запросов ИИ. Попробуйте позже.'
+  if (status === 503) return 'ИИ-подбор отключён на сервере.'
+  return fallback
+}
+
+export async function aiStatus(
+  headers: Record<string, string> = {}
+): Promise<AiStatus> {
+  const response = await fetch(AI_STATUS_URL, { headers })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error('Не удалось получить статус ИИ.')
+  return data as AiStatus
+}
 
 let sequence = 0
 export function extensionRequest<T>(
@@ -87,16 +154,27 @@ export function extensionRequest<T>(
 
 export async function lookup(
   part: Part,
-  offers: Offer[],
-  signal: AbortSignal
+  offers: Offer[] | undefined,
+  signal: AbortSignal,
+  headers: Record<string, string> = {},
+  store = 'chipdip'
 ): Promise<Lookup> {
-  const response = await fetch('./chipdip', {
+  const response = await fetch(AI_LOOKUP_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: part.name, query: part.query, offers }),
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({
+      store,
+      name: part.name,
+      query: part.query,
+      offers
+    }),
     signal
   })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error || 'Ошибка поиска.')
-  return data
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(
+      errorMessage(response.status, data.error || 'Ошибка поиска.')
+    )
+  }
+  return data as Lookup
 }

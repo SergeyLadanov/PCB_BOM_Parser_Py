@@ -29,6 +29,7 @@ def api_offer(**values):
         'mpn': MPN,
         'price': None,
         'stock': None,
+        'delivery': None,
         'min_lot': None,
         'step': None,
         **values,
@@ -93,6 +94,7 @@ def test_search_and_model(client, monkeypatch):
         'match': 'exact',
         'reason': 'Артикул совпадает',
         'cached': False,
+        'api_calls': 2,
         'warning': None,
     }
     assert calls == [transport.SEARCH_URL, transport.MODEL_URL]
@@ -109,8 +111,40 @@ def test_extension_without_key(client):
         'match': 'unknown',
         'reason': '',
         'cached': False,
+        'api_calls': 0,
         'warning': None,
     }
+
+
+def test_model_receives_stock_and_delivery(client, monkeypatch):
+    enable(monkeypatch)
+    second = URL.replace('stm32h743zit6', 'stm32h743zit6-alt')
+    seen = {}
+
+    def post(url, body, credentials, timeout=20):
+        seen['body'] = body
+        return completion('{"id":2,"match":"exact","reason":"В наличии, 2 дня"}')
+
+    monkeypatch.setattr(transport, 'post', post)
+    terms = {'price': 12.50, 'min_lot': 10, 'step': 5}
+    offers = [
+        {**OFFER, **terms, 'stock': 'под заказ, 30 дней'},
+        {**OFFER, 'url': second, 'stock': 'в наличии', 'delivery': '2 дня'},
+    ]
+    result = client.post('/chipdip', json={**PART, 'offers': offers}).json
+    assert result['recommended'] == second
+    assert result['offers'][0]['stock'] == 'под заказ, 30 дней'
+    assert result['offers'][0]['delivery'] is None
+    assert result['offers'][1]['delivery'] == '2 дня'
+
+    assert 'наличи' in ai_model.PROMPT
+    assert 'срок поставки' in ai_model.PROMPT
+    prompt_offers = json.loads(seen['body']['messages'][1]['content'])['offers']
+    for key, value in terms.items():
+        assert prompt_offers[0][key] == result['offers'][0][key] == value
+    assert prompt_offers[0]['stock'] == 'под заказ, 30 дней'
+    assert prompt_offers[1]['delivery'] == '2 дня'
+    assert URL not in json.dumps(seen['body'])
 
 
 @pytest.mark.parametrize('url', [

@@ -150,7 +150,7 @@ def __GetSpec(data):
 
 
 def __AiError(exc):
-    return {'error': str(exc)}, getattr(exc, 'status', 502)
+    return {'error': str(exc), 'api_calls': getattr(exc, 'api_calls', 0)}, exc.status
 
 
 def __Text(value, limit=AI_MAX_TEXT):
@@ -159,6 +159,17 @@ def __Text(value, limit=AI_MAX_TEXT):
         and 0 < len(value.strip()) <= limit
         and CONTROL_CHARS.search(value) is None
     )
+
+
+def __OptionalText(value, limit):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return False
+    value = ' '.join(value.split())
+    if len(value) > limit or CONTROL_CHARS.search(value) is not None:
+        return False
+    return value or None
 
 
 def __Offers(value):
@@ -177,9 +188,33 @@ def __Offers(value):
         url = item.get('url', '').strip()
         title = ' '.join(item.get('title', '').split())
         info = ' '.join(item.get('info', '').split())
+        stock = __OptionalText(item.get('stock'), 80)
+        delivery = __OptionalText(
+            item.get('delivery', item.get('lead_time')), 80
+        )
+        if stock is False or delivery is False:
+            return False
         if len(url) > 2048 or len(title) > 250 or len(info) > 350:
             return False
-        result.append({'url': url, 'title': title, 'info': info})
+        price = item.get('price')
+        if price is not None and (
+            type(price) not in (int, float) or not 0 <= price <= 2**53 - 1
+        ):
+            return False
+        for key in ('min_lot', 'step'):
+            value = item.get(key)
+            if value is not None and (type(value) is not int or not 1 <= value <= 2**53 - 1):
+                return False
+        result.append({
+            'price': price,
+            'min_lot': item.get('min_lot'),
+            'step': item.get('step'),
+            'url': url,
+            'title': title,
+            'info': info,
+            'stock': stock,
+            'delivery': delivery,
+        })
     return result
 
 

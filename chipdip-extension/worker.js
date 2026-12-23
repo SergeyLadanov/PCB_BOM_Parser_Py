@@ -4,9 +4,34 @@ let busy = false
 
 // These two functions run in an isolated world on the store's visible pages.
 function readOffers() {
+  // Keep extraction inside the function injected into the store tab.
+  function details(root, text) {
+    const fields = {}
+    const quantity = root?.querySelector?.('input.ordering__value_quantity')
+    for (const [key, attr] of [['min_lot', 'min'], ['step', 'step']]) {
+      const value = Number(quantity?.dataset[attr])
+      if (Number.isSafeInteger(value) && value > 0) fields[key] = value
+    }
+    const lines = text.split(/[\r\n\t]+/).map(line => line.trim()).filter(Boolean)
+    const stock = lines.find(line => /^(?:в наличии|нет в наличии|под заказ|на складе|наличие)(?:[\s:]|$)/i.test(line))
+    const delivery = lines.find(line => /^(?:(?:срок )?(?:поставк[аи]|доставка)[:\s]|\d+(?:\s*[-–]\s*\d+)?\s+(?:рабочих )?(?:день|дня|дней)$)/i.test(line))
+    if (stock) fields.stock = stock.slice(0, 80)
+    if (delivery) fields.delivery = delivery.slice(0, 80)
+    const prices = lines.filter(line => /^\d[\d\s]*(?:[.,]\d+)?\s*(?:₽|руб\.?|р\.)$/i.test(line))
+    if (prices.length === 1) {
+      const price = parseFloat(prices[0].replace(/\s/g, '').replace(',', '.'))
+      if (price <= Number.MAX_SAFE_INTEGER) fields.price = price
+    }
+    return fields
+  }
   if (/^\/product0?\//.test(location.pathname)) {
     const title = document.querySelector('#content_main h1')?.innerText
-    return title ? [{ title, url: location.href, info: document.querySelector('#product_ids')?.innerText || '' }] : []
+    const ordering = document.querySelector('#ordering')
+    return title ? [{
+      title: title.slice(0, 250), url: location.href,
+      info: (document.querySelector('#product_ids')?.innerText || '').slice(0, 350),
+      ...details(ordering, ordering?.innerText || '')
+    }] : []
   }
   const offers = []
   for (const link of document.querySelectorAll('#itemlist tr[id^="item"] .name a[href*="/product"]')) {
@@ -14,7 +39,8 @@ function readOffers() {
     const title = link.innerText.trim()
     if (title) offers.push({
       url: link.href, title: title.slice(0, 250),
-      info: row.innerText.replace(title, '').trim().slice(0, 350)
+      info: row.innerText.replace(title, '').trim().slice(0, 350),
+      ...details(row, row.innerText.replace(title, ''))
     })
     if (offers.length === 8) break
   }

@@ -15,7 +15,7 @@ import {
   partNumber,
   specLine
 } from '../ts/chipdip'
-import { AuthStorage } from '../ts/auth'
+import { AuthStorage, subscribeAuth } from '../ts/auth'
 
 interface Props {
   parts: Part[]
@@ -45,24 +45,31 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
   const [busy, setBusy] = useState('')
   const [notice, setNotice] = useState('')
   const [cartStatus, setCartStatus] = useState<Record<string, string>>({})
-  const [paid, setPaid] = useState(0)
+  const [calls, setCalls] = useState(0)
   const [cached, setCached] = useState(0)
   const controller = useRef<AbortController>()
   const extension = document.documentElement.dataset.chipdip === '1'
 
   useEffect(() => {
-    const headers = new AuthStorage().Headers()
-    aiStatus(headers)
+    aiStatus()
       .then(setStatus)
       .catch(() => setStatus(null))
-    return () => controller.current?.abort()
+    const unsubscribe = subscribeAuth(() => {
+      controller.current?.abort()
+      setResults({})
+      setNotice('')
+    })
+    return () => {
+      unsubscribe()
+      controller.current?.abort()
+    }
   }, [])
 
-  const keyConfigured =
-    !!auth.ApiKey ||
-    !!status?.server_configured ||
-    Object.keys(auth.Headers()).length > 0
-  const available = !!status?.enabled && (extension || keyConfigured)
+  const keyConfigured = !!auth.ApiKey || !!status?.server_configured
+  const available =
+    !!status?.enabled &&
+    status.stores.includes('chipdip') &&
+    (extension || keyConfigured)
   const keyMode = auth.ApiKey
     ? 'браузера'
     : status?.server_configured
@@ -70,7 +77,7 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
       : 'не настроено'
 
   const pending = groupParts(
-    parts.filter(p => !results[p.id] && p.quantity > 0)
+    parts.filter(p => !results[p.id] && !selected[p.id] && p.quantity > 0)
   ).slice(0, limit)
   const cart = collectCart(parts, selected)
   const spec = cart?.length
@@ -96,7 +103,8 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
       const offers = extension
         ? await extensionRequest<Offer[]>(
             'search',
-            groups.map(g => g[0].query)
+            groups.map(g => g[0].query),
+            task.signal
           )
         : undefined
       for (const [index, group] of groups.entries()) {
@@ -106,8 +114,11 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
           group[0],
           offers?.[index],
           task.signal,
-          headers
+          headers,
+          'chipdip',
+          count => setCalls(value => value + count)
         )
+        if (task.signal.aborted) break
         setResults(prev => {
           const next = { ...prev }
           group.forEach(p => {
@@ -117,20 +128,16 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
         })
         if (result.cached) {
           setCached(value => value + 1)
-        } else if (!offers || keyConfigured) {
-          setPaid(value => value + 1)
         }
         if (result.warning) {
           setNotice(result.warning)
           break
         }
       }
-      aiStatus(headers)
-        .then(setStatus)
-        .catch(() => undefined)
     } catch (err) {
       if (!task.signal.aborted) setNotice((err as Error).message)
     } finally {
+      controller.current = undefined
       setBusy('')
     }
   }
@@ -197,22 +204,22 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
       {status && (
         <div className="small text-body-secondary my-2 text-break">
           Провайдер: Yandex AI Studio · Модель: {status.model} · Ключ: {keyMode}{' '}
-          · Платных запросов: {paid} · из кэша: {cached}
+          · Вызовов API при подборе: {calls} · из кэша: {cached}
         </div>
       )}
       <div role="status" className="my-2 text-break">
         {busy || notice}
       </div>
       <fieldset disabled={!!busy}>
-        {available && (
+        {(available || Object.keys(selected).length > 0) && (
           <>
             <button
               className="btn btn-sm btn-primary"
-              disabled={!pending.length || status === null}
+              disabled={!pending.length || !available}
               onClick={() => search(pending)}
               title={
                 estimatedCalls
-                  ? 'До ' + estimatedCalls + ' платных обращений'
+                  ? 'До ' + estimatedCalls + ' обращений без повторов'
                   : undefined
               }
             >
@@ -223,7 +230,7 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
             {pending.length > 0 && (
               <span className="small text-body-secondary ms-2">
                 {estimatedCalls
-                  ? 'До ' + estimatedCalls + ' платных обращений без кэша'
+                  ? 'До ' + estimatedCalls + ' обращений без кэша и повторов'
                   : 'Без ключа платных обращений нет'}
               </span>
             )}
@@ -251,7 +258,11 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                 </thead>
                 <tbody>
                   {parts.map(part => {
-                    const result = results[part.id]
+                    const result: Lookup =
+                      results[part.id] ??
+                      (selected[part.id]
+                        ? { offers: [selected[part.id]] }
+                        : undefined)
                     const isRecommended = (offer: Offer) =>
                       result?.recommended === offer.url
                     return (
@@ -327,6 +338,9 @@ export default function ChipdipForm({ parts, selected, setSelected }: Props) {
                                 {offer.mpn && <> · арт. {offer.mpn}</>}
                                 {offer.price != null && <> · {offer.price} ₽</>}
                                 {offer.stock && <> · {offer.stock}</>}
+                                {offer.delivery && (
+                                  <> · срок {offer.delivery}</>
+                                )}
                                 {offer.min_lot != null && (
                                   <> · партия от {offer.min_lot}</>
                                 )}

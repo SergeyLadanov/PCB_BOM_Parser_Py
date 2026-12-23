@@ -10,6 +10,7 @@ export interface Offer {
   mpn?: string | null
   price?: number | null
   stock?: string | null
+  delivery?: string | null
   min_lot?: number | null
   step?: number | null
 }
@@ -22,6 +23,7 @@ export interface Lookup {
   recommended?: string | null
   match?: Match
   reason?: string
+  api_calls?: number
   cached?: boolean
   warning?: string | null
 }
@@ -125,11 +127,13 @@ export async function aiStatus(
 let sequence = 0
 export function extensionRequest<T>(
   action: 'cart' | 'search',
-  items: unknown[]
+  items: unknown[],
+  signal?: AbortSignal
 ): Promise<T[]> {
   return new Promise((resolve, reject) => {
     const id = ++sequence
     const cleanup = () => {
+      signal?.removeEventListener('abort', abort)
       window.removeEventListener('bom-chipdip-result', receive)
       clearTimeout(timer)
     }
@@ -145,6 +149,12 @@ export function extensionRequest<T>(
         new Error('Расширение не ответило. Проверьте корзину перед повтором.')
       )
     }, 300000)
+    const abort = () => {
+      cleanup()
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    if (signal?.aborted) return abort()
+    signal?.addEventListener('abort', abort)
     window.addEventListener('bom-chipdip-result', receive)
     window.dispatchEvent(
       new CustomEvent('bom-chipdip', { detail: { id, action, items } })
@@ -157,7 +167,8 @@ export async function lookup(
   offers: Offer[] | undefined,
   signal: AbortSignal,
   headers: Record<string, string> = {},
-  store = 'chipdip'
+  store = 'chipdip',
+  onCalls?: (count: number) => void
 ): Promise<Lookup> {
   const response = await fetch(AI_LOOKUP_URL, {
     method: 'POST',
@@ -171,6 +182,8 @@ export async function lookup(
     signal
   })
   const data = await response.json().catch(() => ({}))
+  if (Number.isSafeInteger(data.api_calls) && data.api_calls >= 0)
+    onCalls?.(data.api_calls)
   if (!response.ok) {
     throw new Error(
       errorMessage(response.status, data.error || 'Ошибка поиска.')

@@ -21,6 +21,25 @@ const credentialKeys = [
   AUTH_FOLDER_ID_KEY
 ]
 
+const listeners = new Set<() => void>()
+
+export function subscribeAuth(listener: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (
+      !event.key ||
+      credentialKeys.includes(event.key) ||
+      event.key === AUTH_REMEMBER_KEY
+    )
+      listener()
+  }
+  listeners.add(listener)
+  window.addEventListener('storage', onStorage)
+  return () => {
+    listeners.delete(listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
 function storageFor(remember: boolean): Storage {
   try {
     return remember ? localStorage : sessionStorage
@@ -122,6 +141,7 @@ export class AuthStorage {
     localStorage.setItem(AUTH_REMEMBER_KEY, String(remember))
     localStorage.setItem(AUTH_SCHEMA_KEY, AUTH_SCHEMA_VERSION)
 
+    listeners.forEach(listener => listener())
     return true
   }
 
@@ -132,5 +152,6 @@ export class AuthStorage {
     })
     localStorage.removeItem(AUTH_REMEMBER_KEY)
     localStorage.removeItem(AUTH_SCHEMA_KEY)
+    listeners.forEach(listener => listener())
   }
 }

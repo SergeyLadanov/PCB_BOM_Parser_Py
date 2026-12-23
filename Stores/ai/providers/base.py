@@ -51,6 +51,9 @@ class Provider:
                 'mpn': name if is_mpn else None,
                 'price': self._number(item.get('price')),
                 'stock': self._text(item.get('stock'), 80),
+                'delivery': self._text(
+                    item.get('delivery', item.get('lead_time')), 80
+                ),
                 'min_lot': self._number(item.get('min_lot')),
                 'step': self._number(item.get('step')),
             }

@@ -4,7 +4,7 @@ import '../scss/styles.scss'
 import '../css/offcanvas.css'
 import '../css/index.css'
 import { Dropdown } from 'bootstrap'
-import { AuthStorage } from '../ts/auth'
+import { AuthStorage, subscribeAuth } from '../ts/auth'
 import AuthModal from './AuthModal'
 
 interface FormData {
@@ -33,52 +33,22 @@ interface FormProps {
 
 export function useNavbar(): FormController {
   const auth = useMemo(() => new AuthStorage(), [])
-  const [formState, setFormData] = useState<FormData>(() => ({
-    Version: '',
+  const [version, setVersion] = useState('')
+  const [, refresh] = useState(0)
+  useEffect(() => subscribeAuth(() => refresh(value => value + 1)), [])
+
+  return {
+    Version: version,
     UserName: auth.UserName,
     ApiKey: auth.ApiKey,
     FolderId: auth.FolderId,
     Remember: auth.Remember,
-    IsAuthorized: auth.IsAuthorized
-  }))
-
-  const Form: FormController = {
-    ...formState,
-    SetVersion: (value: string) =>
-      setFormData(prev => ({ ...prev, Version: value })),
-    SignIn: (
-      userName: string,
-      apiKey: string,
-      folderId: string,
-      remember: boolean
-    ) => {
-      if (!auth.Save(userName, apiKey, folderId, remember)) return false
-
-      setFormData(prev => ({
-        ...prev,
-        UserName: auth.UserName,
-        ApiKey: auth.ApiKey,
-        FolderId: auth.FolderId,
-        Remember: auth.Remember,
-        IsAuthorized: auth.IsAuthorized
-      }))
-
-      return true
-    },
-    SignOut: () => {
-      auth.Clear()
-      setFormData(prev => ({
-        ...prev,
-        UserName: '',
-        ApiKey: '',
-        FolderId: '',
-        Remember: true,
-        IsAuthorized: false
-      }))
-    }
+    IsAuthorized: auth.IsAuthorized,
+    SetVersion: setVersion,
+    SignIn: (userName, apiKey, folderId, remember) =>
+      auth.Save(userName, apiKey, folderId, remember),
+    SignOut: () => auth.Clear()
   }
-
-  return Form
 }
 
 function ToogleOffcanvasClickHandler() {

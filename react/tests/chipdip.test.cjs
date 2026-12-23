@@ -200,3 +200,60 @@ test('search returns links and descriptions from store result rows', () => {
   assert.equal(result.url, url)
   assert.equal(result.info, 'ST')
 })
+
+test('lookup counts server attempts on success, cache hits and errors', async () => {
+  const counts = []
+  for (const [ok, api_calls] of [
+    [true, 2],
+    [true, 0],
+    [false, 1]
+  ]) {
+    global.fetch = async () => ({
+      ok,
+      status: ok ? 200 : 401,
+      json: async () => ({ api_calls })
+    })
+    const promise = api.lookup(
+      parts[0],
+      [],
+      new AbortController().signal,
+      {},
+      'chipdip',
+      n => counts.push(n)
+    )
+    if (ok) await promise
+    else await assert.rejects(promise, /API-ключ/)
+  }
+  assert.deepEqual(counts, [2, 0, 1])
+})
+
+test('extension reads commercial terms without choosing a price tier', () => {
+  const { page, field } = storePage()
+  field.dataset.min = '10'
+  field.dataset.step = '5'
+  const ordering = {
+    innerText: 'В наличии 30 шт.\nСрок поставки: 2 дня\n1 250,55 ₽',
+    querySelector: () => field
+  }
+  page.document.querySelector = selector =>
+    ({
+      '#content_main h1': { innerText: offer.title },
+      '#ordering': ordering
+    })[selector]
+  const [item] = page.readOffers()
+  assert.equal(item.min_lot, 10)
+  assert.equal(item.step, 5)
+  assert.equal(item.price, 1250.55)
+  assert.equal(item.stock, 'В наличии 30 шт.')
+  assert.equal(item.delivery, 'Срок поставки: 2 дня')
+  ordering.innerText += '\n1 100 ₽'
+  assert.equal(page.readOffers()[0].price, undefined)
+})
+
+test('cancelling extension search stops waiting for a result', async () => {
+  global.window = new EventTarget()
+  const task = new AbortController()
+  const pending = api.extensionRequest('search', ['STM32'], task.signal)
+  task.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+})

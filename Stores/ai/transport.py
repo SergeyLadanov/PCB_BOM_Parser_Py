@@ -5,6 +5,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from . import quota
 from .errors import LookupError
 
 SEARCH_URL = 'https://searchapi.api.cloud.yandex.net/v2/web/search'
@@ -38,6 +39,7 @@ def post(url, body, credentials, timeout=20, retries=1, retry_delay=1):
     while True:
         try:
             request = _request(url, body, credentials, timeout)
+            quota.reserve_attempt()
             with urlopen(request, timeout=timeout) as response:
                 data = json.loads(response.read(2_000_000))
                 if not isinstance(data, dict):
@@ -45,7 +47,11 @@ def post(url, body, credentials, timeout=20, retries=1, retry_delay=1):
                 return data
         except HTTPError as exc:
             error = _status_error(exc.code)
-        except (OSError, HTTPException, ValueError):
+            if exc.code not in RETRY_STATUSES:
+                raise error from exc
+        except ValueError as exc:
+            raise LookupError('Некорректный ответ Яндекса.', 502) from exc
+        except (OSError, HTTPException):
             error = LookupError('Не удалось получить ответ Яндекса.', 502)
 
         if attempt >= retries:

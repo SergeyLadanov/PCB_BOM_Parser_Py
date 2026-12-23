@@ -46,6 +46,7 @@ function loadModule(relativePath, dependencies = {}) {
 const storageValueModule = loadModule('StorageValue.ts')
 const {
   AuthStorage,
+  subscribeAuth,
   AUTH_USER_NAME_KEY,
   AUTH_API_KEY_KEY,
   AUTH_FOLDER_ID_KEY,
@@ -162,4 +163,22 @@ test('clear removes saved credentials from both storages', () => {
   assert.equal(auth.FolderId, '')
   assert.equal(storage.size, 0)
   assert.equal(session.size, 0)
+})
+
+test('auth changes notify subscribers and stop pending work', () => {
+  global.window = new EventTarget()
+  const auth = new AuthStorage()
+  const task = new AbortController()
+  const keys = []
+  const unsubscribe = subscribeAuth(() => {
+    keys.push(auth.ApiKey)
+    task.abort()
+  })
+  auth.Save('User', 'first')
+  assert.ok(task.signal.aborted)
+  auth.Save('User', 'second')
+  auth.Clear()
+  unsubscribe()
+  auth.Save('User', 'third')
+  assert.deepEqual(keys, ['first', 'second', ''])
 })

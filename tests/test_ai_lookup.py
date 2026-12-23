@@ -2,6 +2,7 @@ from base64 import b64encode
 from io import BytesIO
 import json
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 from openpyxl import load_workbook
@@ -128,10 +129,12 @@ def test_lookup_uses_browser_key_and_caches_repeated_groups(client, monkeypatch)
     assert first.status_code == 200
     assert first.json['recommended'] == URL
     assert first.json['cached'] is False
+    assert first.json['api_calls'] == 2
     assert len(calls) == 2
 
     second = client.post('/ai/lookup', headers=headers(), json=PART)
     assert second.json['cached'] is True
+    assert second.json['api_calls'] == 0
     assert len(calls) == 2
 
 
@@ -252,3 +255,77 @@ def test_store_urls_wins_over_legacy_chipdip_urls(client):
     )
     ws = load_workbook(BytesIO(client.post('/download_excel', json=data).data)).active
     assert ws['D2'].hyperlink.target.startswith('https://www.chipdip.ru/search?')
+
+
+def test_verify_respects_switch_and_shared_limit(client, monkeypatch):
+    enable_server(monkeypatch)
+    monkeypatch.setenv('AI_ENABLED', 'false')
+    assert client.post('/ai/verify').status_code == 503
+    assert service.usage() == 0
+    monkeypatch.setenv('AI_ENABLED', 'true')
+    monkeypatch.setenv('AI_DAILY_LIMIT', '1')
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(b'{}'))
+    assert client.post('/ai/verify').status_code == 200
+    assert service.usage() == 1
+    blocked = client.post('/ai/verify')
+    assert blocked.status_code == 429
+    assert blocked.json['api_calls'] == 0
+    assert client.post('/ai/lookup', json=PART).status_code == 429
+
+
+@pytest.mark.parametrize('limit, expected', [(1, 1), (2, 2)])
+def test_invalid_model_answer_charges_each_attempt(client, monkeypatch, limit, expected):
+    monkeypatch.setenv('AI_DAILY_LIMIT', str(limit))
+    calls = []
+
+    def respond(req, timeout):
+        calls.append(req)
+        reply = 'invalid' if len(calls) == 1 else '{"id":1,"match":"exact"}'
+        return BytesIO(json.dumps(completion(reply)).encode())
+
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    result = client.post('/ai/lookup', headers=headers(), json={**PART, 'offers': [OFFER]}).json
+    assert result['api_calls'] == len(calls) == service.usage() == expected
+    assert result['recommended'] == (URL if limit == 2 else None)
+    if limit == 1:
+        assert 'лимит' in result['warning']
+
+
+@pytest.mark.parametrize('code, limit, expected', [
+    (401, 2, 1), (403, 2, 1), (400, 2, 1), (503, 2, 2), (503, 1, 1),
+])
+def test_http_retries_and_error_count(client, monkeypatch, code, limit, expected):
+    monkeypatch.setenv('AI_DAILY_LIMIT', str(limit))
+    monkeypatch.setattr(transport.time, 'sleep', lambda seconds: None)
+    calls = []
+
+    def fail(req, timeout):
+        calls.append(req)
+        raise HTTPError(req.full_url, code, 'error', {}, None)
+
+    monkeypatch.setattr(transport, 'urlopen', fail)
+    response = client.post('/ai/lookup', headers=headers(), json=PART)
+    assert response.status_code >= 400
+    assert response.json['api_calls'] == service.usage() == len(calls) == expected
+
+
+def test_cache_isolated_by_key_and_folder(client, monkeypatch):
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(
+        json.dumps(completion('{"id":1}')).encode()
+    ))
+    for key, folder in [('a', 'one'), ('b', 'one'), ('b', 'two')]:
+        for cached in (False, True):
+            response = client.post('/ai/lookup', headers=headers(key, folder),
+                                   json={**PART, 'offers': [OFFER]})
+            assert response.json['cached'] is cached
+            assert response.json['api_calls'] == int(not cached)
+    assert service.usage() == 3
+
+
+@pytest.mark.parametrize('field, value', [
+    ('price', -1), ('price', True), ('price', float('nan')), ('price', float('inf')),
+    ('step', 0), ('step', 1.5), ('min_lot', False), ('min_lot', '10'),
+])
+def test_invalid_offer_numbers(client, field, value):
+    response = client.post('/ai/lookup', json={**PART, 'offers': [{**OFFER, field: value}]})
+    assert response.status_code == 400

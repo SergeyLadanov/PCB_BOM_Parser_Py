@@ -445,35 +445,36 @@ function MainContainer() {
           disabled={BomParseResult.length === 0}
         />
         <ModalForm form={modalListForm} csv_link={ApiUrls.DOWNLOAD_CSV_URL} />
-        {tableForm.RowArray.length > 0 && (
-          <ChipdipForm
-            key={bomRevision}
-            selected={selectedOffers}
-            setSelected={setSelectedOffers}
-            parts={tableForm.RowArray.map(row => ({
-              id: row.Id,
-              designator: row.Designator,
-              name: row.Name.trim(),
-              query: row.ChipdipQuery,
-              quantity: row.Quantity
-            }))}
-          />
-        )}
         <ManufacturerSettingsForm
           form={ManSettingsForm}
           OnSmdCerCapManChanged={OnSmdCerCapManChanged}
           OnSmdResManChanged={OnSmdResManChanged}
           OnSmdTantCapManChanged={OnSmdTantCapManChanged}
         />
-        <TableForm
-          form={tableForm}
-          selectedOffers={selectedOffers}
-          disabled={BomParseResult.length === 0}
-          OnDownloadExcelClick={OnDownloadExcelClick}
-          OnDeleteRows={OnDeleteRows}
-          OnApplyMinimumLot={OnApplyMinimumLot}
-          canUpdateSource={canUpdateSource}
-        />
+        <ChipdipForm
+          key={bomRevision}
+          selected={selectedOffers}
+          setSelected={setSelectedOffers}
+          parts={tableForm.RowArray.map(row => ({
+            id: row.Id,
+            designator: row.Designator,
+            name: row.Name.trim(),
+            query: row.ChipdipQuery,
+            quantity: row.Quantity
+          }))}
+        >
+          {renderChipdip => (
+            <TableForm
+              form={tableForm}
+              renderChipdip={renderChipdip}
+              disabled={BomParseResult.length === 0}
+              OnDownloadExcelClick={OnDownloadExcelClick}
+              OnDeleteRows={OnDeleteRows}
+              OnApplyMinimumLot={OnApplyMinimumLot}
+              canUpdateSource={canUpdateSource}
+            />
+          )}
+        </ChipdipForm>
       </div>
       {(isLoadingPost || isLoadingExcel) && (
         <div className="loading-overlay">

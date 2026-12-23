@@ -23,7 +23,7 @@ def _offers(name, items):
 def _search(query):
     credentials = _credentials.resolve(None)
     if credentials is None:
-        raise LookupError('Настройте Яндекс или установите расширение «Чип и Дип».', 401)
+        raise LookupError('Настройте Яндекс.', 401)
     return _search_api.search(
         query, _provider.search_site or _provider.site, credentials
     )
@@ -42,6 +42,6 @@ def lookup(name, query, items=None, credentials=None):
         credentials = _credentials.resolve(None)
     if items is None and credentials is None:
         raise LookupError(
-            'Настройте Яндекс или установите расширение «Чип и Дип».', 401
+            'Настройте Яндекс.', 401
         )
     return _lookup(_provider.store, name, query, items, credentials)

@@ -9,6 +9,9 @@ export interface Offer {
   info: string
   mpn?: string | null
   price?: number | null
+  status?: 'unchecked' | 'unknown' | 'order' | 'in_stock' | 'short'
+  available?: number | null
+  required?: number
   stock?: string | null
   delivery?: string | null
   min_lot?: number | null
@@ -20,6 +23,7 @@ export type Match = 'exact' | 'analog' | 'unknown'
 export interface Lookup {
   store?: string
   offers: Offer[]
+  suggested?: string | null
   recommended?: string | null
   match?: Match
   reason?: string
@@ -94,9 +98,18 @@ export function advisedOffers(
   for (const part of parts) {
     if (part.quantity <= 0 || next[part.id]) continue
     const result = results[part.id]
-    if (!result?.recommended) continue
+    if (!result?.recommended || result.match !== 'exact') continue
     const offer = result.offers.find(item => item.url === result.recommended)
-    if (offer) next[part.id] = offer
+    if (offer?.status !== 'in_stock' || offer.available == null) continue
+    const total = parts.reduce(
+      (sum, row) => sum + (next[row.id]?.url === offer.url ? row.quantity : 0),
+      part.quantity
+    )
+    const min = offer.min_lot ?? 1
+    const step = offer.step ?? 1
+    const required = min + Math.max(0, Math.ceil((total - min) / step)) * step
+    if (Number.isSafeInteger(required) && required <= offer.available)
+      next[part.id] = offer
   }
   return next
 }
@@ -124,47 +137,9 @@ export async function aiStatus(
   return data as AiStatus
 }
 
-let sequence = 0
-export function extensionRequest<T>(
-  action: 'cart' | 'search',
-  items: unknown[],
-  signal?: AbortSignal
-): Promise<T[]> {
-  return new Promise((resolve, reject) => {
-    const id = ++sequence
-    const cleanup = () => {
-      signal?.removeEventListener('abort', abort)
-      window.removeEventListener('bom-chipdip-result', receive)
-      clearTimeout(timer)
-    }
-    const receive = (event: CustomEvent) => {
-      if (event.detail.id !== id) return
-      cleanup()
-      if (event.detail.error) reject(new Error(event.detail.error))
-      else resolve(event.detail.results)
-    }
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(
-        new Error('Расширение не ответило. Проверьте корзину перед повтором.')
-      )
-    }, 300000)
-    const abort = () => {
-      cleanup()
-      reject(new DOMException('Aborted', 'AbortError'))
-    }
-    if (signal?.aborted) return abort()
-    signal?.addEventListener('abort', abort)
-    window.addEventListener('bom-chipdip-result', receive)
-    window.dispatchEvent(
-      new CustomEvent('bom-chipdip', { detail: { id, action, items } })
-    )
-  })
-}
-
 export async function lookup(
   part: Part,
-  offers: Offer[] | undefined,
+  refresh: boolean,
   signal: AbortSignal,
   headers: Record<string, string> = {},
   store = 'chipdip',
@@ -177,7 +152,8 @@ export async function lookup(
       store,
       name: part.name,
       query: part.query,
-      offers
+      quantity: part.quantity,
+      refresh
     }),
     signal
   })

@@ -38,6 +38,9 @@ def api_offer(**values):
 
 @pytest.fixture
 def client(monkeypatch):
+    html = f'<div id="content_main"><h1>{MPN}, МК</h1><div id="ordering">В наличии 20 шт.</div></div>'
+    monkeypatch.setattr('Stores.ai.cards.fetch', lambda *args: html)
+
     monkeypatch.delenv('YANDEX_API_KEY', raising=False)
     monkeypatch.delenv('YANDEX_FOLDER_ID', raising=False)
     monkeypatch.delenv('AI_DAILY_LIMIT', raising=False)
@@ -89,7 +92,8 @@ def test_search_and_model(client, monkeypatch):
     res = client.post('/chipdip', json={**PART, 'quantity': 2, 'designator': 'DD1'})
     assert res.json == {
         'store': 'chipdip',
-        'offers': [api_offer(title=MPN + ', МК', info='Бренд ST')],
+        'offers': [api_offer(title=MPN + ', МК', info='Бренд ST', stock='В наличии 20 шт.',
+                             status='in_stock', available=20, required=2)],
         'recommended': URL,
         'match': 'exact',
         'reason': 'Артикул совпадает',
@@ -100,7 +104,7 @@ def test_search_and_model(client, monkeypatch):
     assert calls == [transport.SEARCH_URL, transport.MODEL_URL]
 
 
-def test_extension_without_key(client):
+def test_supplied_offers_without_key(client):
     assert client.get('/chipdip').json == {'configured': False}
     assert client.post('/chipdip', json=PART).status_code == 401
     res = client.post('/chipdip', json={**PART, 'offers': [OFFER]})

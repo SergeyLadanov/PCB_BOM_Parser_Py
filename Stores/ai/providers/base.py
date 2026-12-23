@@ -10,6 +10,10 @@ class Provider:
     search_site = None
     product = None
 
+    def parse_card(self, html):
+        """Return live fields, unchecked status for access challenges, or None for dead links."""
+        raise NotImplementedError
+
     def normalize_url(self, raw):
         if not isinstance(raw, str):
             return None
@@ -29,6 +33,10 @@ class Provider:
         return re.compile(
             r'(?<![\w./+-])' + re.escape(name) + r'(?![\w./+-])', re.I
         ), True
+
+    def matches_title(self, mpn, title):
+        token, _ = self._mpn_token(mpn)
+        return token is None or bool(token.search(title))
 
     def offers(self, name, items):
         token, is_mpn = self._mpn_token(name)
@@ -57,7 +65,7 @@ class Provider:
                 'min_lot': self._number(item.get('min_lot')),
                 'step': self._number(item.get('step')),
             }
-            if len(offers) == 8:
+            if len(offers) == 30:
                 break
         return [
             {'id': index, **offer}

@@ -6,7 +6,7 @@ import json
 import threading
 import time
 
-from . import config, model, quota, registry, search
+from . import cards, config, model, parameters, quota, registry, search
 from .errors import LookupError
 from .quota import reset_usage, usage
 
@@ -65,14 +65,34 @@ def _cache_set(key, value):
             _cache.popitem(last=False)
 
 
-def lookup(store, name, query, items=None, credentials=None):
+def lookup(store, name, query, items=None, credentials=None, quantity=1, refresh=False):
     with quota.count_attempts() as calls:
-        result = _lookup(store, name, query, items, credentials)
+        result = _lookup(store, name, query, items, credentials, quantity, refresh)
         result['api_calls'] = calls()
         return result
 
 
-def _lookup(store, name, query, items, credentials):
+def _find_offers(provider, name, query, credentials, quantity):
+    expected = parameters.parameters(query)
+    deadline = None
+    seen = set()
+    offers = []
+    for term in dict.fromkeys((query, name)):
+        items = search.search(
+            term, provider.search_site or provider.site, credentials, config.timeout()
+        )
+        if deadline is None:
+            deadline = time.monotonic() + min(config.timeout(), 10)
+        batch = [o for o in provider.offers(name, items) if o['url'] not in seen]
+        seen.update(o['url'] for o in batch)
+        checked = cards.check(provider, batch, quantity, deadline)
+        offers.extend(o for o in checked if parameters.compatible(expected, o['title']))
+        if any(o['status'] not in ('order', 'short') for o in offers):
+            break
+    return cards.shortlist(offers)
+
+
+def _lookup(store, name, query, items, credentials, quantity, refresh):
     store = (store or config.DEFAULT_STORE).strip().lower()
     if not config.enabled():
         raise LookupError('ИИ-подбор отключён на сервере.', 503)
@@ -80,28 +100,24 @@ def _lookup(store, name, query, items, credentials):
     if not registry.is_enabled(store):
         raise LookupError('Магазин отключён в настройках.', 400)
 
-    key = _cache_key(store, name, query, items, credentials)
-    cached = _cache_get(key)
+    key = (_cache_key(store, name, query, items, credentials), quantity)
+    cached = None if refresh else _cache_get(key)
     if cached is not None:
         cached['cached'] = True
         return cached
 
-    if items is None:
+    from_search = items is None
+    if from_search:
         if credentials is None:
-            raise LookupError(
-                'Укажите API-ключ и каталог AI Studio или установите расширение.',
-                401,
-            )
-        items = search.search(
-            query,
-            provider.search_site or provider.site,
-            credentials,
-            config.timeout(),
-        )
+            raise LookupError('Укажите API-ключ и каталог AI Studio.', 401)
+        offers = _find_offers(provider, name, query, credentials, quantity)
+    else:
+        # Legacy callers may submit their own offers. Never fetch client URLs.
+        offers = provider.offers(name, items)
 
     result = {
         'store': store,
-        'offers': provider.offers(name, items),
+        'offers': offers,
         'recommended': None,
         'match': 'unknown',
         'reason': '',
@@ -109,18 +125,28 @@ def _lookup(store, name, query, items, credentials):
         'warning': None,
     }
 
-    if result['offers'] and credentials is not None:
+    candidates = offers
+    if from_search:
+        in_stock = [o for o in offers if o['status'] == 'in_stock']
+        candidates = [o for o in in_stock if o['available'] is not None] or in_stock
+        if not candidates:
+            candidates = [o for o in offers if o['status'] in ('unchecked', 'unknown')]
+    if candidates and credentials is not None:
         try:
             choice = model.recommend(
-                name, query, result['offers'], credentials, config.timeout()
+                name, query, candidates, credentials, config.timeout()
             )
         except LookupError as exc:
             result['warning'] = str(exc)
         else:
             result['match'] = choice['match']
             result['reason'] = choice['reason']
-            if choice['id']:
-                result['recommended'] = result['offers'][choice['id'] - 1]['url']
+            if choice['id'] and choice['match'] == 'exact':
+                chosen = candidates[choice['id'] - 1]
+                if not from_search or chosen['status'] == 'in_stock':
+                    result['recommended'] = chosen['url']
+                else:
+                    result['suggested'] = chosen['url']
 
     if result['warning'] is None:
         _cache_set(key, result)

@@ -19,6 +19,9 @@ OFFER = {'title': MPN, 'url': URL, 'info': 'ST Microelectronics'}
 
 @pytest.fixture
 def client(monkeypatch):
+    html = f'<div id="content_main"><h1>{MPN}, МК</h1><div id="ordering">В наличии 20 шт.</div></div>'
+    monkeypatch.setattr('Stores.ai.cards.fetch', lambda *args: html)
+
     for name in (
         'YANDEX_API_KEY',
         'YANDEX_FOLDER_ID',
@@ -138,7 +141,7 @@ def test_lookup_uses_browser_key_and_caches_repeated_groups(client, monkeypatch)
     assert len(calls) == 2
 
 
-def test_lookup_without_key_or_extension_is_rejected(client):
+def test_lookup_without_key_is_rejected(client):
     response = client.post('/ai/lookup', json=PART)
     assert response.status_code == 401
     assert 'ключ' in response.json['error'].lower()
@@ -329,3 +332,102 @@ def test_cache_isolated_by_key_and_folder(client, monkeypatch):
 def test_invalid_offer_numbers(client, field, value):
     response = client.post('/ai/lookup', json={**PART, 'offers': [{**OFFER, field: value}]})
     assert response.status_code == 400
+
+
+def card(stock, title=MPN):
+    return f"""<div id="content_main"><h1>{title}</h1>
+    <div id="ordering">{stock}
+    <input class="ordering__value_quantity" data-min="5" data-step="5">
+    </div></div>""".encode()
+
+
+def lookup_pages(client, monkeypatch, pages, **params):
+    docs = [dict(OFFER, url=URL + str(i)) for i in range(len(pages))]
+    monkeypatch.setattr(service.search, 'search', lambda *a: docs)
+    monkeypatch.setattr(service.cards, 'fetch', lambda p, url, t: pages[int(url[len(URL):])])
+    monkeypatch.setattr(ai_model, 'recommend', lambda *a: {'id': 1, 'match': 'exact', 'reason': 'OK'})
+    return client.post('/ai/lookup', headers=headers(), json={**PART, **params}).json
+
+
+def test_checks_before_shortlist_and_rejects_invalid_cards(client, monkeypatch):
+    pages = [
+        b'', b'<html></html>', card('Нет в наличии'), card('В наличии 0 шт.'),
+        card('Снят с производства'), card('В наличии 20 шт.', MPN + 'TR'),
+        card('В наличии 9 шт.'), card('Под заказ, 2 дня'), None,
+        card('В наличии 1 200 шт.'),
+    ]
+    result = lookup_pages(client, monkeypatch, pages, quantity=6)
+    assert result['recommended'] == URL + '9'
+    assert [o['status'] for o in result['offers']] == ['in_stock', 'unchecked', 'order', 'short']
+    assert result['offers'][0]['available'] == 1200
+    assert result['offers'][0]['required'] == 10
+    assert result['offers'][2]['delivery'] == '2 дня'
+
+
+def test_cache_separates_quantities_and_allows_refresh(client, monkeypatch):
+    assert lookup_pages(client, monkeypatch, [card('В наличии 5 шт.')])['recommended']
+    assert not lookup_pages(client, monkeypatch, [card('В наличии 5 шт.')], quantity=6)['recommended']
+    assert lookup_pages(client, monkeypatch, [b''])['cached']
+    assert not lookup_pages(client, monkeypatch, [b''], refresh=True)['offers']
+
+
+def test_unverified_snippet_is_only_a_suggestion(client, monkeypatch):
+    monkeypatch.setitem(OFFER, 'info', 'В наличии 500 шт.')
+    response = lookup_pages(client, monkeypatch, [None])
+    assert response['recommended'] is None
+    assert response['suggested'] == URL + '0'
+    assert response['offers'][0]['status'] == 'unchecked'
+    monkeypatch.setitem(OFFER, 'info', 'Нет в наличии')
+    assert not lookup_pages(client, monkeypatch, [None], refresh=True)['offers']
+
+
+def test_retry_uses_original_name_and_skips_duplicate_links(client, monkeypatch):
+    calls = []
+    def search(term, *args):
+        calls.append(term)
+        return [OFFER] if term == MPN else []
+    monkeypatch.setattr(service.search, 'search', search)
+    monkeypatch.setattr(ai_model, 'recommend', lambda *a: {'id': 1, 'match': 'analog', 'reason': ''})
+    result = client.post('/ai/lookup', headers=headers(), json={**PART, 'query': 'another'}).json
+    assert calls == ['another', MPN]
+    assert result['offers'] and not result['recommended']
+
+
+@pytest.mark.parametrize('code,expected', [(403, None), (429, None), (404, b''), (410, b''), (302, b'')])
+def test_card_http_failures_do_not_forward_keys_or_follow_redirects(monkeypatch, code, expected):
+    from Stores.ai import cards, registry
+    monkeypatch.setattr(cards, '_blocked_until', {})
+    calls = []
+    def fail(request, timeout):
+        calls.append(request.full_url)
+        assert not request.has_header('Authorization')
+        raise HTTPError(URL, code, 'error', {}, None)
+    monkeypatch.setattr(cards._opener, 'open', fail)
+    provider = registry.get('chipdip')
+    assert cards.fetch(provider, 'https://example.org/product/x', 1) is None
+    assert cards.fetch(provider, URL, 1) == expected
+    if code in (403, 429):
+        assert cards.fetch(provider, URL, 1) is None
+    assert calls == [URL]
+
+
+@pytest.mark.parametrize('query,title,ok', [
+    ('10кОм 1% 0603', 'Резистор 0603 10 kOhm ±1%', True),
+    ('10кОм 1% 0603', 'Резистор 0603 10 кОм 5%', False),
+    ('10кОм 1% 0603', 'Резистор 0805 10 кОм 1%', False),
+    ('10кОм 1% 0603', 'Резистор 0603 100 кОм 1%', False),
+    ('10кОм 1% 0603', 'Конденсатор 0603 100 нФ', False),
+    ('0,1мкФ 16В X7R', '100 nF 16 V X7R', True),
+    ('0,1мкФ 16В X7R', '100 nF 16 V X5R', False),
+    ('0,1мкФ 16В X7R', '100 nF 6.3 V X7R', False),
+    ('0,1мкФ 16В X7R', '100 nF', True),
+])
+def test_explicit_parameter_conflicts(query, title, ok):
+    from Stores.ai.parameters import compatible, parameters
+    assert compatible(parameters(query), title) is ok
+
+
+def test_access_challenge_is_not_a_product_or_a_dead_link(client, monkeypatch):
+    result = lookup_pages(client, monkeypatch, [b'<form id="captcha"></form>'])
+    assert result['offers'][0]['status'] == 'unchecked'
+    assert not result['recommended']

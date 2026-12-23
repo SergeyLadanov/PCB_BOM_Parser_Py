@@ -15,7 +15,7 @@ def search(query, site, credentials, timeout=20):
             'queryText': '{} site:{}'.format(query, site),
             'fixTypoMode': 'FIX_TYPO_MODE_OFF',
         },
-        'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': '15'},
+        'groupSpec': {'groupMode': 'GROUP_MODE_FLAT', 'groupsOnPage': '30'},
         'responseFormat': 'FORMAT_XML',
     }, credentials, timeout=timeout)
 

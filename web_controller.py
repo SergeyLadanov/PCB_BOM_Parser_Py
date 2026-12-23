@@ -312,6 +312,10 @@ def __lookup(store=None):
         return {
             'error': 'Укажите наименование и запрос длиной до 300 символов.'
         }, 400
+    quantity = data.get('quantity', 1)
+    refresh = data.get('refresh', False)
+    if type(quantity) is not int or not 1 <= quantity <= 2**53 - 1 or type(refresh) is not bool:
+        return {'error': 'Проверьте количество и режим обновления.'}, 400
     items = __Offers(data.get('offers'))
     if items is False:
         return {'error': 'Некорректный список предложений.'}, 400
@@ -319,10 +323,7 @@ def __lookup(store=None):
     started = time.monotonic()
     if items is None and credentials is None:
         return {
-            'error': (
-                'Укажите API-ключ и каталог AI Studio '
-                'или установите расширение.'
-            )
+            'error': 'Укажите API-ключ и каталог AI Studio.'
         }, 401
     try:
         result = ai_service.lookup(
@@ -331,6 +332,8 @@ def __lookup(store=None):
             data['query'].strip(),
             items,
             credentials,
+            quantity=quantity,
+            refresh=refresh,
         )
     except AiLookupError as exc:
         return __AiError(exc)

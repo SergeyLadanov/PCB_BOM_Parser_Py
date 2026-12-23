@@ -1,4 +1,3 @@
-from base64 import b64encode
 from io import BytesIO
 import json
 from types import SimpleNamespace
@@ -7,18 +6,21 @@ from urllib.error import HTTPError
 import pytest
 from openpyxl import load_workbook
 
-from Stores.ai import credentials, model as ai_model, service, transport
+from Stores.ai import credentials, service, transport
 from tests.test_bom_processing import make_json
-from tests.test_chipdip import MPN, URL, completion
+from tests.test_chipdip import MPN, URL, response as web_response
 from web_controller import app
 
 
 PART = {'name': MPN, 'query': MPN}
-OFFER = {'title': MPN, 'url': URL, 'info': 'ST Microelectronics'}
+OFFER = {'title': MPN, 'url': URL, 'info': 'ST Microelectronics', 'match': 'exact'}
 
 
 @pytest.fixture
 def client(monkeypatch):
+    html = f'<div id="content_main"><h1>{MPN}, МК</h1><div id="ordering">В наличии 20 шт.</div></div>'
+    monkeypatch.setattr('Stores.ai.cards.fetch', lambda *args: html)
+
     for name in (
         'YANDEX_API_KEY',
         'YANDEX_FOLDER_ID',
@@ -47,11 +49,10 @@ def enable_server(monkeypatch):
     monkeypatch.setenv('YANDEX_FOLDER_ID', 'server-folder')
 
 
-def search_xml():
-    return f'''<yandexsearch><response><results><grouping><group>
-    <doc><url>{URL}</url><title>{MPN}, МК</title>
-    <passages><passage>ST</passage></passages></doc>
-    </group></grouping></results></response></yandexsearch>'''
+def verification():
+    return BytesIO(json.dumps({'output': [{'type': 'message', 'content': [
+        {'type': 'output_text', 'text': 'ok'}
+    ]}]}).encode())
 
 
 def test_request_headers_take_priority_over_environment():
@@ -86,7 +87,7 @@ def test_status_reports_request_key_and_server_configuration(client, monkeypatch
         'server_configured': False,
         'request_key': False,
         'stores': ['chipdip'],
-        'model': 'yandexgpt/latest',
+        'model': 'aliceai-llm',
     }
     enable_server(monkeypatch)
     body = client.get('/ai/status', headers=headers()).json
@@ -100,13 +101,14 @@ def test_verify_uses_request_key_without_environment(client, monkeypatch):
 
     def respond(req, timeout):
         calls.append(req)
-        assert req.get_header('Authorization') == 'Api-Key user-key'
-        assert req.get_header('Openai-project') == 'user-folder'
-        return BytesIO(json.dumps(completion('ok')).encode())
+        assert req.get_header('Authorization') == 'Bearer user-key'
+        assert req.get_header('X-project') == 'user-folder'
+        assert 'tools' not in json.loads(req.data)
+        return verification()
 
     monkeypatch.setattr(transport, 'urlopen', respond)
     response = client.post('/ai/verify', headers=headers())
-    assert response.json == {'ok': True, 'model': 'yandexgpt/latest'}
+    assert response.json == {'ok': True, 'model': 'aliceai-llm'}
     assert len(calls) == 1
     assert client.post('/ai/verify').status_code == 401
 
@@ -117,114 +119,55 @@ def test_lookup_uses_browser_key_and_caches_repeated_groups(client, monkeypatch)
     def respond(req, timeout):
         calls.append(req.full_url)
         body = json.loads(req.data)
-        assert req.get_header('Authorization') == 'Api-Key user-key'
-        if req.full_url == transport.SEARCH_URL:
-            assert body['folderId'] == 'user-folder'
-            return BytesIO(json.dumps({'rawData': b64encode(search_xml().encode()).decode()}).encode())
-        assert body['model'] == 'gpt://user-folder/yandexgpt/latest'
-        return BytesIO(json.dumps(completion('{"id":1,"match":"exact","reason":"OK"}')).encode())
+        assert req.get_header('Authorization') == 'Bearer user-key'
+        assert req.full_url == 'https://ai.api.cloud.yandex.net/v1/responses'
+        assert req.get_header('X-project') == 'user-folder'
+        assert body['model'] == 'gpt://user-folder/aliceai-llm'
+        assert body['tool_choice'] == 'required'
+        assert 'text' not in body and 'response_format' not in body
+        assert body['store'] is False
+        assert body['tools'] == [{
+            'type': 'web_search', 'filters': {'allowed_domains': ['chipdip.ru']},
+            'search_context_size': 'medium',
+        }]
+        assert json.loads(body['input']) == {
+            **PART, 'site': 'chipdip.ru', 'quantity': 7
+        }
+        assert 'DD1' not in str(body) and 'user-key' not in str(body)
+        return web_response([OFFER])
 
+    enable_server(monkeypatch)
     monkeypatch.setattr(transport, 'urlopen', respond)
-    first = client.post('/ai/lookup', headers=headers(), json=PART)
+    body = {**PART, 'quantity': 7, 'designator': 'DD1'}
+    first = client.post('/ai/lookup', headers=headers(), json=body)
     assert first.status_code == 200
     assert first.json['recommended'] == URL
     assert first.json['cached'] is False
-    assert first.json['api_calls'] == 2
-    assert len(calls) == 2
-
-    second = client.post('/ai/lookup', headers=headers(), json=PART)
+    assert first.json['api_calls'] == 1
+    second = client.post('/ai/lookup', headers=headers(), json=body)
     assert second.json['cached'] is True
     assert second.json['api_calls'] == 0
-    assert len(calls) == 2
+    assert len(calls) == 1
 
 
-def test_lookup_without_key_or_extension_is_rejected(client):
-    response = client.post('/ai/lookup', json=PART)
-    assert response.status_code == 401
-    assert 'ключ' in response.json['error'].lower()
+def test_lookup_without_key_is_rejected(client):
+    assert client.post('/ai/lookup', json=PART).status_code == 401
 
 
-def test_header_key_overrides_environment_in_lookup(client, monkeypatch):
-    enable_server(monkeypatch)
-
-    def respond(req, timeout):
-        assert req.get_header('Authorization') == 'Api-Key user-key'
-        body = json.loads(req.data)
-        if req.full_url == transport.SEARCH_URL:
-            assert body['folderId'] == 'user-folder'
-            return BytesIO(json.dumps({'rawData': b64encode(search_xml().encode()).decode()}).encode())
-        return BytesIO(json.dumps(completion('{"id":0,"match":"unknown","reason":""}')).encode())
-
-    monkeypatch.setattr(transport, 'urlopen', respond)
-    assert client.post('/ai/lookup', headers=headers(), json=PART).status_code == 200
-
-
-def test_model_name_is_configurable(client, monkeypatch):
-    monkeypatch.setenv('AI_MODEL', 'yandexgpt-lite/latest')
-
-    def respond(req, timeout):
-        if req.full_url == transport.SEARCH_URL:
-            return BytesIO(json.dumps({'rawData': b64encode(search_xml().encode()).decode()}).encode())
-        assert json.loads(req.data)['model'] == 'gpt://user-folder/yandexgpt-lite/latest'
-        return BytesIO(json.dumps(completion('{"id":1,"match":"exact","reason":"OK"}')).encode())
-
-    monkeypatch.setattr(transport, 'urlopen', respond)
-    assert client.post('/ai/lookup', headers=headers(), json=PART).status_code == 200
-
-
-def test_broken_json_is_retried_once_and_keeps_offers(client, monkeypatch):
-    enable_server(monkeypatch)
-    replies = iter(['not json', '{"id":1,"match":"exact","reason":"OK"}'])
-
-    def post(*args, **kwargs):
-        return completion(next(replies))
-
-    monkeypatch.setattr(transport, 'post', post)
-    result = client.post('/chipdip', json={**PART, 'offers': [OFFER]}).json
-    assert result['recommended'] == URL
-    assert result['match'] == 'exact'
-
-    monkeypatch.setattr(transport, 'post', lambda *a, **k: completion('not json'))
-    result = client.post(
-        '/chipdip', json={**PART, 'query': 'second', 'offers': [OFFER]}
-    ).json
-    assert result['offers']
-    assert result['recommended'] is None
-    assert result['warning']
-
-
-def test_daily_limit_returns_429_without_calling_the_network(client, monkeypatch):
-    enable_server(monkeypatch)
-    monkeypatch.setenv('AI_DAILY_LIMIT', '1')
-
-    def respond(req, timeout):
-        if req.full_url == transport.SEARCH_URL:
-            return BytesIO(json.dumps({'rawData': b64encode(search_xml().encode()).decode()}).encode())
-        return BytesIO(json.dumps(completion('{"id":1,"match":"exact","reason":"OK"}')).encode())
-
-    monkeypatch.setattr(transport, 'urlopen', respond)
-    first = client.post('/ai/lookup', json={**PART, 'query': 'one'})
-    assert first.status_code == 200
-    second = client.post('/ai/lookup', json={**PART, 'query': 'two'})
-    assert second.status_code == 429
-    assert 'лимит' in second.json['error'].lower()
-
-
-def test_cache_disabled_by_ttl(client, monkeypatch):
-    enable_server(monkeypatch)
+def test_model_name_is_configurable_and_cache_can_be_disabled(client, monkeypatch):
+    monkeypatch.setenv('AI_MODEL', 'aliceai-llm-flash')
     monkeypatch.setenv('AI_CACHE_TTL', '0')
-    calls = []
+    enable_server(monkeypatch)
 
     def respond(req, timeout):
-        calls.append(req.full_url)
-        if req.full_url == transport.SEARCH_URL:
-            return BytesIO(json.dumps({'rawData': b64encode(search_xml().encode()).decode()}).encode())
-        return BytesIO(json.dumps(completion('{"id":0,"match":"unknown","reason":""}')).encode())
+        assert json.loads(req.data)['model'] == 'gpt://server-folder/aliceai-llm-flash'
+        return web_response([])
 
     monkeypatch.setattr(transport, 'urlopen', respond)
-    client.post('/ai/lookup', json=PART)
-    client.post('/ai/lookup', json=PART)
-    assert len(calls) == 4
+    for _ in range(2):
+        result = client.post('/ai/lookup', json=PART)
+        assert result.status_code == 200 and result.json['offers'] == []
+    assert service.usage() == 2
 
 
 def test_excel_accepts_store_urls_and_rejects_unknown_stores(client):
@@ -264,7 +207,7 @@ def test_verify_respects_switch_and_shared_limit(client, monkeypatch):
     assert service.usage() == 0
     monkeypatch.setenv('AI_ENABLED', 'true')
     monkeypatch.setenv('AI_DAILY_LIMIT', '1')
-    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(b'{}'))
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: verification())
     assert client.post('/ai/verify').status_code == 200
     assert service.usage() == 1
     blocked = client.post('/ai/verify')
@@ -273,22 +216,19 @@ def test_verify_respects_switch_and_shared_limit(client, monkeypatch):
     assert client.post('/ai/lookup', json=PART).status_code == 429
 
 
-@pytest.mark.parametrize('limit, expected', [(1, 1), (2, 2)])
-def test_invalid_model_answer_charges_each_attempt(client, monkeypatch, limit, expected):
-    monkeypatch.setenv('AI_DAILY_LIMIT', str(limit))
-    calls = []
-
-    def respond(req, timeout):
-        calls.append(req)
-        reply = 'invalid' if len(calls) == 1 else '{"id":1,"match":"exact"}'
-        return BytesIO(json.dumps(completion(reply)).encode())
-
-    monkeypatch.setattr(transport, 'urlopen', respond)
-    result = client.post('/ai/lookup', headers=headers(), json={**PART, 'offers': [OFFER]}).json
-    assert result['api_calls'] == len(calls) == service.usage() == expected
-    assert result['recommended'] == (URL if limit == 2 else None)
-    if limit == 1:
-        assert 'лимит' in result['warning']
+@pytest.mark.parametrize('response', [
+    {'status': 'failed'}, {'status': 'incomplete'}, {},
+    {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': '{}'}]}]},
+    {'output': [{'type': 'web_search_call', 'status': 'completed'},
+                {'type': 'message', 'content': [{'type': 'output_text', 'text': 'bad'}]}]},
+])
+def test_bad_response_is_rejected_and_not_cached(client, monkeypatch, response):
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(json.dumps(response).encode()))
+    for _ in range(2):
+        res = client.post('/ai/lookup', headers=headers(), json=PART)
+        assert res.status_code == 502
+        assert res.json['api_calls'] == 1
+    assert service.usage() == 2
 
 
 @pytest.mark.parametrize('code, limit, expected', [
@@ -310,22 +250,233 @@ def test_http_retries_and_error_count(client, monkeypatch, code, limit, expected
 
 
 def test_cache_isolated_by_key_and_folder(client, monkeypatch):
-    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(
-        json.dumps(completion('{"id":1}')).encode()
-    ))
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: web_response([OFFER]))
     for key, folder in [('a', 'one'), ('b', 'one'), ('b', 'two')]:
         for cached in (False, True):
             response = client.post('/ai/lookup', headers=headers(key, folder),
-                                   json={**PART, 'offers': [OFFER]})
+                                   json=PART)
             assert response.json['cached'] is cached
             assert response.json['api_calls'] == int(not cached)
     assert service.usage() == 3
 
 
 @pytest.mark.parametrize('field, value', [
-    ('price', -1), ('price', True), ('price', float('nan')), ('price', float('inf')),
-    ('step', 0), ('step', 1.5), ('min_lot', False), ('min_lot', '10'),
+    ('quantity', -1), ('quantity', True), ('quantity', 0), ('quantity', 1.1),
+    ('quantity', 2**53), ('quantity', '1'), ('refresh', 1), ('refresh', 'yes'),
 ])
-def test_invalid_offer_numbers(client, field, value):
-    response = client.post('/ai/lookup', json={**PART, 'offers': [{**OFFER, field: value}]})
-    assert response.status_code == 400
+def test_invalid_lookup_options(client, field, value):
+    assert client.post('/ai/lookup', json={**PART, field: value}).status_code == 400
+
+
+def card(stock, title=MPN):
+    return f"""<div id="content_main"><h1>{title}</h1>
+    <div id="ordering">{stock}
+    <input class="ordering__value_quantity" data-min="5" data-step="5">
+    </div></div>""".encode()
+
+
+def lookup_pages(client, monkeypatch, pages, **params):
+    docs = [dict(OFFER, url=URL + str(i)) for i in range(len(pages))]
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: web_response(docs))
+    monkeypatch.setattr(service.cards, 'fetch', lambda p, url, t: pages[int(url[len(URL):])])
+    return client.post('/ai/lookup', headers=headers(), json={**PART, **params}).json
+
+
+@pytest.mark.parametrize('bad', [
+    b'', b'<html></html>', card('Нет в наличии'), card('В наличии 0 шт.'),
+    card('Снят с производства'), card('В наличии 20 шт.', MPN + 'TR'),
+])
+def test_discard_dead_or_wrong_card_and_select_next(client, monkeypatch, bad):
+    result = lookup_pages(client, monkeypatch, [bad, card('В наличии 1 200 шт.')], quantity=6)
+    assert result['recommended'] == URL + '1'
+    assert len(result['offers']) == 1
+    assert result['offers'][0]['available'] == 1200
+    assert result['offers'][0]['required'] == 10
+
+
+def test_verified_stock_beats_model_order(client, monkeypatch):
+    pages = [card('В наличии 9 шт.'), card('Под заказ, 2 дня'), card('В наличии 20 шт.')]
+    result = lookup_pages(client, monkeypatch, pages, quantity=6)
+    assert result['recommended'] == URL + '2'
+    assert [o['status'] for o in result['offers']] == ['in_stock', 'order', 'short']
+    assert result['offers'][1]['delivery'] == '2 дня'
+
+
+def test_cache_separates_quantities_and_allows_refresh(client, monkeypatch):
+    assert lookup_pages(client, monkeypatch, [card('В наличии 5 шт.')])['recommended']
+    assert not lookup_pages(client, monkeypatch, [card('В наличии 5 шт.')], quantity=6)['recommended']
+    assert lookup_pages(client, monkeypatch, [b''])['cached']
+    assert not lookup_pages(client, monkeypatch, [b''], refresh=True)['offers']
+
+
+def test_unverified_snippet_is_only_a_suggestion(client, monkeypatch):
+    monkeypatch.setitem(OFFER, 'info', 'В наличии 500 шт.')
+    response = lookup_pages(client, monkeypatch, [None])
+    assert response['recommended'] is None
+    assert response['suggested'] == URL + '0'
+    assert response['offers'][0]['status'] == 'unchecked'
+    monkeypatch.setitem(OFFER, 'info', 'Нет в наличии')
+    assert not lookup_pages(client, monkeypatch, [None], refresh=True)['offers']
+
+
+@pytest.mark.parametrize('source', ['chipdip.ru', URL + '-other', 'https://example.org'])
+def test_uncited_link_requires_a_live_card(client, monkeypatch, source):
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: web_response([OFFER], [source]))
+    assert client.post('/ai/lookup', headers=headers(), json=PART).json['recommended'] == URL
+    monkeypatch.setattr(service.cards, 'fetch', lambda *args: None)
+    result = client.post('/ai/lookup', headers=headers(), json={**PART, 'refresh': True}).json
+    assert result['offers'] == [] and result['manual_titles'] == [MPN]
+    assert URL not in str(result)
+
+
+def test_citation_without_scheme_and_no_search_call(client, monkeypatch):
+    data = json.load(web_response([dict(OFFER, available=500, status='in_stock', verified=True)],
+                                  [URL.removeprefix('https://') + '?test=1']))
+    data['output'].pop(0)
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(json.dumps(data).encode()))
+    monkeypatch.setattr(service.cards, 'fetch', lambda *a: None)
+    result = client.post('/ai/lookup', headers=headers(), json=PART).json
+    assert result['suggested'] == URL and result['recommended'] is None
+    assert result['offers'][0]['verified'] is False
+    assert result['offers'][0]['status'] == 'unchecked'
+
+
+@pytest.mark.parametrize('code,expected', [(403, None), (429, None), (404, b''), (410, b''), (302, b'')])
+def test_card_http_failures_do_not_forward_keys_or_follow_redirects(monkeypatch, code, expected):
+    from Stores.ai import cards, registry
+    monkeypatch.setattr(cards, '_blocked_until', {})
+    calls = []
+    def fail(request, timeout):
+        calls.append(request.full_url)
+        assert not request.has_header('Authorization')
+        raise HTTPError(URL, code, 'error', {}, None)
+    monkeypatch.setattr(cards._opener, 'open', fail)
+    provider = registry.get('chipdip')
+    assert cards.fetch(provider, 'https://example.org/product/x', 1) is None
+    assert cards.fetch(provider, URL, 1) == expected
+    if code in (403, 429):
+        assert cards.fetch(provider, URL, 1) is None
+    assert calls == [URL]
+
+
+@pytest.mark.parametrize('query,title,ok', [
+    ('10кОм 1% 0603', 'Резистор 0603 10 kOhm ±1%', True),
+    ('10кОм 1% 0603', 'Резистор 0603 10 кОм 5%', False),
+    ('10кОм 1% 0603', 'Резистор 0805 10 кОм 1%', False),
+    ('10кОм 1% 0603', 'Резистор 0603 100 кОм 1%', False),
+    ('10кОм 1% 0603', 'Конденсатор 0603 100 нФ', False),
+    ('0,1мкФ 16В X7R', '100 nF 16 V X7R', True),
+    ('0,1мкФ 16В X7R', '100 nF 16 V X5R', False),
+    ('0,1мкФ 16В X7R', '100 nF 6.3 V X7R', False),
+    ('0,1мкФ 16В X7R', '100 nF', True),
+])
+def test_explicit_parameter_conflicts(query, title, ok):
+    from Stores.ai.parameters import compatible, parameters
+    assert compatible(parameters(query), title) is ok
+
+
+def test_access_challenge_is_not_a_product_or_a_dead_link(client, monkeypatch):
+    result = lookup_pages(client, monkeypatch, [b'<form id="captcha"></form>'])
+    assert result['offers'][0]['status'] == 'unchecked'
+    assert not result['recommended']
+
+
+def test_search_action_sources_back_manual_review(client, monkeypatch):
+    data = json.load(web_response([OFFER], []))
+    data['output'][0]['action'] = {'sources': [{'type': 'url', 'url': URL}]}
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(json.dumps(data).encode()))
+    monkeypatch.setattr(service.cards, 'fetch', lambda *args: None)
+    result = client.post('/ai/lookup', headers=headers(), json=PART).json
+    assert result['suggested'] == URL
+    assert result['recommended'] is None
+    assert result['manual_titles'] == []
+
+
+def test_unknown_match_cannot_be_promoted_by_stock(client, monkeypatch):
+    docs = [dict(OFFER, match='unknown', recommended=True)]
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: web_response(docs))
+    result = client.post('/ai/lookup', headers=headers(), json=PART).json
+    assert result['offers'][0]['status'] == 'in_stock'
+    assert result['recommended'] is None and 'suggested' not in result
+
+
+def test_three_unique_candidates_and_per_offer_explanation(client, monkeypatch):
+    docs = [None, {}, dict(OFFER, info='У первого нет остатка'), OFFER]
+    docs.extend(dict(OFFER, url=URL + str(i), info=f'Вариант {i}') for i in range(1, 5))
+    data = json.load(web_response(docs, [URL]))
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(json.dumps(data).encode()))
+    checked = []
+
+    def fetch(provider, url, timeout):
+        checked.append(url)
+        return card('Нет в наличии' if url == URL else 'В наличии 12 шт.')
+
+    monkeypatch.setattr(service.cards, 'fetch', fetch)
+    result = client.post('/ai/lookup', headers=headers(), json=PART).json
+    assert checked == [URL, URL + '1', URL + '2']
+    assert result['recommended'] == URL + '1'
+    assert result['reason'] == 'Вариант 1'
+
+
+def answer_text(monkeypatch, texts, citations=()):
+    data = json.load(web_response([], citations))
+    content = data['output'][-1]['content']
+    content[0]['text'] = texts[0]
+    content.extend({'type': 'output_text', 'text': t} for t in texts[1:])
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: BytesIO(json.dumps(data).encode()))
+
+
+@pytest.mark.parametrize('style', ['fenced', 'preface', 'parts', 'array', 'several', 'empty'])
+def test_web_search_answer_wrappers(client, monkeypatch, style):
+    payload = json.dumps({'offers': [dict(OFFER, info='скобки } ] и "кавычки"')]})
+    fence = chr(96) * 3
+    texts = {
+        'fenced': [f'{fence}json\n{payload}\n{fence}'],
+        'preface': ['\ufeffРезультат поиска:\n' + payload + '\n[1] ' + URL],
+        'parts': ['Проверяю... ', payload[:13], payload[13:], ' [1]'],
+        'array': [json.dumps([OFFER])],
+        'several': ['{"offers": []}', payload],
+        'empty': ['Нет подходящих предложений. {"offers":[]}'],
+    }
+    answer_text(monkeypatch, texts[style], [URL])
+    response = client.post('/ai/lookup', headers=headers(), json=PART)
+    assert response.status_code == 200 and response.json['api_calls'] == 1
+    if style == 'empty':
+        assert response.json['offers'] == []
+    else:
+        assert response.json['recommended'] == URL
+
+
+@pytest.mark.parametrize('text', [
+    'Есть вариант, см. источник [1].', f'Найден {URL}.',
+    f'[{MPN}]({URL})', '{"offers":[' + json.dumps(OFFER),
+])
+def test_unstructured_answers_are_manual_only(client, monkeypatch, text):
+    answer_text(monkeypatch, [text], [URL] if '[1]' in text else [])
+    response = client.post('/ai/lookup', headers=headers(), json=PART)
+    assert response.status_code == 200 and response.json['api_calls'] == 1
+    assert response.json['offers'][0]['url'] == URL
+    assert response.json['offers'][0]['match'] == 'unknown'
+    assert response.json['recommended'] is None and 'suggested' not in response.json
+
+
+def test_markdown_link_needs_citation_or_live_card(client, monkeypatch):
+    monkeypatch.setattr(service.cards, 'fetch', lambda *a: None)
+    answer_text(monkeypatch, [f'[{MPN}]({URL})'])
+    result = client.post('/ai/lookup', headers=headers(), json=PART).json
+    assert result['offers'] == [] and result['manual_titles'] == [MPN]
+    answer_text(monkeypatch, [f'[{MPN}]({URL})'], [URL])
+    result = client.post('/ai/lookup', headers=headers(), json={**PART, 'refresh': True}).json
+    assert result['offers'][0]['verified'] is False and result['recommended'] is None
+
+
+@pytest.mark.parametrize('text', ['', 'Не удалось получить данные', 'https://www.chipdip.ru.evil.org/product/1'])
+def test_unusable_answer_is_row_specific_and_private(client, monkeypatch, caplog, text):
+    monkeypatch.setattr(service.cards, 'fetch', lambda *a: pytest.fail('untrusted address'))
+    answer_text(monkeypatch, [text], ['chipdip.ru'])
+    response = client.post('/ai/lookup', headers=headers(), json=PART)
+    assert response.status_code == 502 and response.json['code'] == 'invalid_answer'
+    assert response.json['api_calls'] == 1
+    assert 'user-key' not in caplog.text and MPN not in caplog.text
+    if text:
+        assert text not in caplog.text

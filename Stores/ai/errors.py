@@ -7,3 +7,8 @@ class LookupError(Exception):
     def __init__(self, message, status=502):
         super().__init__(message)
         self.status = status
+
+
+class AnswerError(LookupError):
+    """A single part received no usable model answer. Other rows can proceed."""
+    code = 'invalid_answer'

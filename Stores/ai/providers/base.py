@@ -7,8 +7,11 @@ class Provider:
 
     store = ''
     site = ''
-    search_site = None
     product = None
+
+    def parse_card(self, html):
+        """Return live fields, unchecked status for access challenges, or None for dead links."""
+        raise NotImplementedError
 
     def normalize_url(self, raw):
         if not isinstance(raw, str):
@@ -30,6 +33,10 @@ class Provider:
             r'(?<![\w./+-])' + re.escape(name) + r'(?![\w./+-])', re.I
         ), True
 
+    def matches_title(self, mpn, title):
+        token, _ = self._mpn_token(mpn)
+        return token is None or bool(token.search(title))
+
     def offers(self, name, items):
         token, is_mpn = self._mpn_token(name)
         offers = {}
@@ -40,7 +47,7 @@ class Provider:
                 continue
             url = self.normalize_url(item.get('url', ''))
             title = ' '.join(item.get('title', '').split())[:250]
-            if not url or not title or (token and not token.search(title)):
+            if not url or (title and token and not token.search(title)):
                 continue
             if url in offers:
                 continue
@@ -49,32 +56,13 @@ class Provider:
                 'title': title,
                 'info': ' '.join(item.get('info', '').split())[:350],
                 'mpn': name if is_mpn else None,
-                'price': self._number(item.get('price')),
-                'stock': self._text(item.get('stock'), 80),
-                'delivery': self._text(
-                    item.get('delivery', item.get('lead_time')), 80
-                ),
-                'min_lot': self._number(item.get('min_lot')),
-                'step': self._number(item.get('step')),
+                'match': 'exact' if title and item.get('match') == 'exact' else 'unknown',
+                'price': None,
+                'stock': None,
+                'delivery': None,
+                'min_lot': None,
+                'step': None,
             }
-            if len(offers) == 8:
+            if len(offers) == 3:
                 break
-        return [
-            {'id': index, **offer}
-            for index, offer in enumerate(offers.values(), 1)
-        ]
-
-    @staticmethod
-    def _text(value, limit):
-        if not isinstance(value, str):
-            return None
-        value = ' '.join(value.split())[:limit]
-        return value or None
-
-    @staticmethod
-    def _number(value):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return None
-        if value < 0:
-            return None
-        return value
+        return list(offers.values())

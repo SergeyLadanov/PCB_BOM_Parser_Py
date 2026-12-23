@@ -3,7 +3,7 @@ import os
 
 API_KEY_ENV = 'YANDEX_API_KEY'
 FOLDER_ID_ENV = 'YANDEX_FOLDER_ID'
-DEFAULT_MODEL = 'yandexgpt/latest'
+DEFAULT_MODEL = 'aliceai-llm'
 DEFAULT_STORE = 'chipdip'
 
 
@@ -52,4 +52,4 @@ def cache_ttl():
 
 
 def timeout():
-    return _positive_int('AI_TIMEOUT', 20) or 20
+    return _positive_int('AI_TIMEOUT', 90) or 90

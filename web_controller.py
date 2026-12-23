@@ -14,7 +14,6 @@ import ManufacturerManager
 from io import BytesIO
 
 import model
-from Stores import chipdip_lookup
 from Stores.ai import config as ai_config
 from Stores.ai import credentials as ai_credentials
 from Stores.ai import registry as ai_registry
@@ -91,7 +90,6 @@ STORE_COLUMNS = {
 }
 
 AI_MAX_BODY = 65536
-AI_MAX_OFFERS = 10
 AI_MAX_TEXT = 300
 CONTROL_CHARS = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
 
@@ -150,7 +148,10 @@ def __GetSpec(data):
 
 
 def __AiError(exc):
-    return {'error': str(exc), 'api_calls': getattr(exc, 'api_calls', 0)}, exc.status
+    body = {'error': str(exc), 'api_calls': getattr(exc, 'api_calls', 0)}
+    if getattr(exc, 'code', None):
+        body['code'] = exc.code
+    return body, exc.status
 
 
 def __Text(value, limit=AI_MAX_TEXT):
@@ -159,63 +160,6 @@ def __Text(value, limit=AI_MAX_TEXT):
         and 0 < len(value.strip()) <= limit
         and CONTROL_CHARS.search(value) is None
     )
-
-
-def __OptionalText(value, limit):
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        return False
-    value = ' '.join(value.split())
-    if len(value) > limit or CONTROL_CHARS.search(value) is not None:
-        return False
-    return value or None
-
-
-def __Offers(value):
-    if value is None:
-        return None
-    if not isinstance(value, list) or len(value) > AI_MAX_OFFERS:
-        return False
-    result = []
-    for item in value:
-        if not isinstance(item, dict):
-            return False
-        if not all(
-            isinstance(item.get(key), str) for key in ('url', 'title', 'info')
-        ):
-            return False
-        url = item.get('url', '').strip()
-        title = ' '.join(item.get('title', '').split())
-        info = ' '.join(item.get('info', '').split())
-        stock = __OptionalText(item.get('stock'), 80)
-        delivery = __OptionalText(
-            item.get('delivery', item.get('lead_time')), 80
-        )
-        if stock is False or delivery is False:
-            return False
-        if len(url) > 2048 or len(title) > 250 or len(info) > 350:
-            return False
-        price = item.get('price')
-        if price is not None and (
-            type(price) not in (int, float) or not 0 <= price <= 2**53 - 1
-        ):
-            return False
-        for key in ('min_lot', 'step'):
-            value = item.get(key)
-            if value is not None and (type(value) is not int or not 1 <= value <= 2**53 - 1):
-                return False
-        result.append({
-            'price': price,
-            'min_lot': item.get('min_lot'),
-            'step': item.get('step'),
-            'url': url,
-            'title': title,
-            'info': info,
-            'stock': stock,
-            'delivery': delivery,
-        })
-    return result
 
 
 def __StoreUrls(data, count):
@@ -254,7 +198,7 @@ def __StoreUrls(data, count):
                 url is not None
                 and (
                     not isinstance(url, str)
-                    or not chipdip_lookup.PRODUCT.fullmatch(url)
+                    or not ai_registry.get('chipdip').validate_url(url)
                 )
                 for url in legacy
             )
@@ -312,25 +256,26 @@ def __lookup(store=None):
         return {
             'error': 'Укажите наименование и запрос длиной до 300 символов.'
         }, 400
-    items = __Offers(data.get('offers'))
-    if items is False:
-        return {'error': 'Некорректный список предложений.'}, 400
+    quantity = data.get('quantity', 1)
+    refresh = data.get('refresh', False)
+    if type(quantity) is not int or not 1 <= quantity <= 2**53 - 1 or type(refresh) is not bool:
+        return {'error': 'Проверьте количество и режим обновления.'}, 400
+    if 'offers' in data:
+        return {'error': 'ИИ ищет товары самостоятельно. Уберите поле offers.'}, 400
     credentials = ai_credentials.resolve(request)
     started = time.monotonic()
-    if items is None and credentials is None:
+    if credentials is None:
         return {
-            'error': (
-                'Укажите API-ключ и каталог AI Studio '
-                'или установите расширение.'
-            )
+            'error': 'Укажите API-ключ и каталог AI Studio.'
         }, 401
     try:
         result = ai_service.lookup(
             selected_store,
             data['name'].strip(),
             data['query'].strip(),
-            items,
             credentials,
+            quantity=quantity,
+            refresh=refresh,
         )
     except AiLookupError as exc:
         return __AiError(exc)

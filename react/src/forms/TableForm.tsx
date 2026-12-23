@@ -6,7 +6,7 @@ import { ExcelColumnKey, REQUIRED_EXCEL_COLUMN_KEYS } from '../ts/api'
 import { StorageSettings } from '../ts/StorageSettings'
 import MinimumLotSettingsForm from './MinimumLotSettingsForm'
 import { MinimumLotSettings } from '../ts/minimumLots'
-import { Offer } from '../ts/chipdip'
+import type { RenderChipdip } from './ChipdipForm'
 
 interface ExcelColumnOption {
   key: ExcelColumnKey
@@ -133,7 +133,7 @@ export function useTableForm(): TableController {
 
 interface TableFormProps {
   form: TableController
-  selectedOffers: Record<number, Offer>
+  renderChipdip?: RenderChipdip
   disabled: boolean
   OnDownloadExcelClick?: (columns: ExcelColumnKey[]) => void
   OnDeleteRows?: (status: 'green' | 'gray', updateSource: boolean) => void
@@ -146,7 +146,7 @@ interface TableFormProps {
 
 function TableForm({
   form,
-  selectedOffers,
+  renderChipdip,
   disabled,
   OnDownloadExcelClick,
   OnDeleteRows,
@@ -469,7 +469,7 @@ function TableForm({
         )}
       </div>
       <div className="bd-example-snippet bd-code-snippet">
-        <div className="bd-example m-0 border-0 table-responsive-lg">
+        <div className="bd-example m-0 border-0 table-responsive">
           <table id="res_table" className="table table-striped table-hover">
             <thead>
               <tr>
@@ -479,6 +479,7 @@ function TableForm({
                 <th scope="col">Тип</th>
                 <th scope="col">Параметры</th>
                 <th scope="col">Количество</th>
+                {renderChipdip && <th scope="col">Чип и Дип</th>}
                 <th scope="col">Ссылки</th>
                 <th scope="col" className="text-center">
                   Статус
@@ -489,10 +490,7 @@ function TableForm({
               {!disabled && (
                 <>
                   {form.RowArray.map((item, index) => (
-                    <tr
-                      key={index.toString()}
-                      style={{ verticalAlign: 'middle' }}
-                    >
+                    <tr key={item.Id} style={{ verticalAlign: 'middle' }}>
                       <th scope="row">{(index + 1).toString()}</th>
                       <td>{item.Designator || '—'}</td>
                       <td>{item.Name}</td>
@@ -506,19 +504,12 @@ function TableForm({
                         ))}
                       </td>
                       <td>{item.Quantity.toString()}</td>
+                      {renderChipdip && (
+                        <td>
+                          {renderChipdip(index, () => handleLinkClick(index))}
+                        </td>
+                      )}
                       <td>
-                        {selectedOffers[item.Id] && (
-                          <div>
-                            <a
-                              href={selectedOffers[item.Id].url}
-                              target="_blank"
-                              rel="noreferrer"
-                              onClick={() => handleLinkClick(index)}
-                            >
-                              Чип и Дип · карточка
-                            </a>
-                          </div>
-                        )}
                         <LinkArray
                           Links={item.Links}
                           HandleClick={() => handleLinkClick(index)}

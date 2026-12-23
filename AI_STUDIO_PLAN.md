@@ -1,5 +1,8 @@
 # План внедрения ИИ-подбора компонентов через Yandex AI Studio
 
+> Архивный план. Этапы с браузерной интеграцией и отдельным Search API устарели.
+> Текущая схема с Responses API и Web Search описана в [README](README.md).
+
 | Параметр | Значение |
 | --- | --- |
 | Статус | Реализованы этапы 0–3 и 5 в 1.1.0; этапы 4 и 6 — следующие |
@@ -7,7 +10,7 @@
 | Базовая версия | 1.0.14 (`version.py`) |
 | Целевая версия | 1.1.0 (ИИ-подбор в UI и Excel), далее 1.2.0 (корзина на точное количество) |
 | Провайдер | Yandex AI Studio: Search API v2 + Chat Completions (`ai.api.cloud.yandex.net`) |
-| Связанные файлы | [`react/src/ts/auth.ts`](react/src/ts/auth.ts), [`react/src/components/AuthModal.tsx`](react/src/components/AuthModal.tsx), [`Stores/chipdip_lookup.py`](Stores/chipdip_lookup.py), [`web_controller.py`](web_controller.py), [`react/src/forms/ChipdipForm.tsx`](react/src/forms/ChipdipForm.tsx), [`chipdip-extension/worker.js`](chipdip-extension/worker.js) |
+| Связанные файлы | [`react/src/ts/auth.ts`](react/src/ts/auth.ts), [`react/src/components/AuthModal.tsx`](react/src/components/AuthModal.tsx), [`Stores/ai/model.py`](Stores/ai/model.py), [`web_controller.py`](web_controller.py), [`react/src/forms/ChipdipForm.tsx`](react/src/forms/ChipdipForm.tsx) |
 
 ## 1. Цель и рамки
 
@@ -44,7 +47,7 @@
 | Конфигурация ИИ | [`chipdip_lookup.py`](Stores/chipdip_lookup.py:21), [`docker-compose.yml`](docker-compose.yml:17) | Только серверные переменные `YANDEX_FOLDER_ID` и `YANDEX_API_KEY`. |
 | API | [`web_controller.py`](web_controller.py:143) | `GET /chipdip` → `{configured}`; `POST /chipdip` → кандидаты + рекомендация. |
 | UI подбора | [`ChipdipForm.tsx`](react/src/forms/ChipdipForm.tsx) | До 10 групп за раз, чекбоксы, бейдж «Совет YandexGPT», копирование спецификации. |
-| Корзина | [`worker.js`](chipdip-extension/worker.js) | Расширение выставляет количество в карточке и жмёт «Добавить в корзину», до 10 позиций, только «Чип и Дип». |
+| Корзина | `worker.js` | Расширение выставляет количество в карточке и жмёт «Добавить в корзину», до 10 позиций, только «Чип и Дип». |
 | Excel | [`web_controller.py`](web_controller.py:220) | `chipdip_urls` валидируются регуляркой `PRODUCT` и подменяют ссылку в столбце `store_chipdip`. |
 
 **Разрывы, которые закрывает план.**
@@ -431,7 +434,7 @@ allowlist, `reason` — ≤ 200 символов. Невалидный JSON → 
 
 ### 8.1. Что уже есть
 
-[`worker.js`](chipdip-extension/worker.js) для «Чип и Дип»:
+`worker.js` для «Чип и Дип»:
 
 - открывает карточку товара в фоновой вкладке;
 - проверяет кнопку, поле количества, `min` и `step`;
@@ -602,7 +605,7 @@ match=exact model=yandexgpt/latest status=ok latency_ms=842
 
 | Файл | Изменение |
 | --- | --- |
-| [`Stores/chipdip_lookup.py`](Stores/chipdip_lookup.py) | Тонкий фасад над `Stores/ai`, сохранение публичных имён. |
+| [`Stores/ai/model.py`](Stores/ai/model.py) | Тонкий фасад над `Stores/ai`, сохранение публичных имён. |
 | `Stores/ai/*` (новые) | credentials, service, model, search, registry, providers. |
 | [`web_controller.py`](web_controller.py) | `/ai/status`, `/ai/verify`, `/ai/lookup`, алиас `/chipdip`, `store_urls` в Excel, лимиты. |
 | [`react/src/ts/auth.ts`](react/src/ts/auth.ts) | Каталог, режим хранения, схема версии. |
@@ -612,7 +615,7 @@ match=exact model=yandexgpt/latest status=ok latency_ms=842
 | [`react/src/ts/chipdip.ts`](react/src/ts/chipdip.ts) | Заголовки ключа, типы `Lookup`, выбор по магазинам. |
 | [`react/src/containers/MainContainer.tsx`](react/src/containers/MainContainer.tsx) | `store_urls` при экспорте, выбор по магазинам. |
 | [`react/src/forms/TableForm.tsx`](react/src/forms/TableForm.tsx) | Отображение выбранной ИИ-ссылки (если решим показывать отдельно). |
-| [`chipdip-extension/worker.js`](chipdip-extension/worker.js), [`bridge.js`](chipdip-extension/bridge.js) | Протокол v2, чтение корзины, чистые функции количества. |
+| `Stores/ai/cards.py` | Серверная проверка карточек и доступного количества. |
 | `tests/test_chipdip.py` (или `tests/test_ai_*.py`) | Новые сценарии ключей, кэша, ошибок, allowlist. |
 | `react/tests/*` | auth, выбор, `normalizeQuantity`, `buildLines`. |
 | [`README.md`](README.md), [`CHANGELOG.md`](CHANGELOG.md), [`version.py`](version.py), [`docker-compose.yml`](docker-compose.yml) | Документация, версия, переменные. |

@@ -3,7 +3,6 @@ const { test } = require('node:test')
 const fs = require('node:fs')
 const ts = require('typescript')
 const path = require('node:path')
-const vm = require('node:vm')
 
 const src = fs.readFileSync(
   path.join(__dirname, '../src/ts/chipdip.ts'),
@@ -62,14 +61,20 @@ test('separate offers for same MPN and invalid cart quantities', () => {
 })
 
 test('AI advice fills only rows without a manual choice', () => {
+  const verified = {
+    ...offer,
+    verified: true,
+    status: 'in_stock',
+    available: 10
+  }
   const second = { url: url + '2', title: 'second' }
   const results = {
-    1: { offers: [offer], recommended: url },
+    1: { offers: [verified], recommended: url, match: 'exact' },
     3: { offers: [second], recommended: url + '2' },
     4: { offers: [offer], recommended: null }
   }
   const advised = api.advisedOffers(parts, results, { 3: offer })
-  assert.deepEqual(advised, { 1: offer, 3: offer })
+  assert.deepEqual(advised, { 1: verified, 3: offer })
   assert.deepEqual(
     api.advisedOffers([{ ...parts[0], quantity: 0 }], results, {}),
     {}
@@ -82,7 +87,7 @@ test('lookup sends store, headers and reports limit errors', async () => {
     calls.push([requestUrl, init])
     return { ok: true, json: async () => ({ offers: [], recommended: null }) }
   }
-  await api.lookup(parts[0], undefined, new AbortController().signal, {
+  await api.lookup(parts[0], false, new AbortController().signal, {
     'X-AI-Api-Key': 'secret'
   })
   assert.equal(calls[0][0], './ai/lookup')
@@ -90,7 +95,9 @@ test('lookup sends store, headers and reports limit errors', async () => {
   assert.deepEqual(JSON.parse(calls[0][1].body), {
     store: 'chipdip',
     name: 'STM32H743ZIT6',
-    query: 'STM32H743ZIT6'
+    query: 'STM32H743ZIT6',
+    quantity: 1,
+    refresh: false
   })
 
   global.fetch = async () => ({
@@ -99,7 +106,7 @@ test('lookup sends store, headers and reports limit errors', async () => {
     json: async () => ({ error: 'bad key' })
   })
   await assert.rejects(
-    api.lookup(parts[0], [], new AbortController().signal),
+    api.lookup(parts[0], false, new AbortController().signal),
     /API-ключ/
   )
 
@@ -109,96 +116,9 @@ test('lookup sends store, headers and reports limit errors', async () => {
     json: async () => ({})
   })
   await assert.rejects(
-    api.lookup(parts[0], [], new AbortController().signal),
+    api.lookup(parts[0], false, new AbortController().signal),
     /лимит/
   )
-})
-
-const worker = fs.readFileSync(
-  path.join(__dirname, '../../chipdip-extension/worker.js'),
-  'utf8'
-)
-function storePage() {
-  const field = {
-    id: 'qty_8003138336',
-    dataset: { itemid: '8003138336', min: '1', step: '1' },
-    maxLength: 4,
-    isConnected: true,
-    dispatchEvent() {}
-  }
-  const badge = { innerText: '0' }
-  const button = {
-    innerText: 'Добавить в корзину',
-    offsetWidth: 120,
-    isConnected: true,
-    click() {
-      badge.innerText = '1'
-    }
-  }
-  const page = {
-    Event,
-    URL,
-    location: new URL(url),
-    setTimeout: fn => fn(),
-    chrome: { runtime: { onMessage: { addListener() {} } } },
-    document: {
-      querySelector: selector =>
-        ({
-          '#ordering input.ordering__value_quantity': field,
-          '#ordering button.add2cart': button,
-          '#topbox_cart_qty': badge
-        })[selector]
-    }
-  }
-  vm.runInNewContext(worker, page)
-  return { page, field, button, badge }
-}
-
-test('cart acts on the intended product and checks the quantity before clicking', async () => {
-  const { page, field, badge } = storePage()
-  await page.addProduct(url + '2', 5)
-  await page.addProduct(url, 10000)
-  field.dataset.step = '2'
-  await page.addProduct(url, 2)
-  assert.equal(badge.innerText, '0')
-  await page.addProduct(url, 5)
-  assert.equal(field.value, '5')
-  assert.equal(badge.innerText, '1')
-})
-
-test('stop on uncertain cart outcome without retrying', async () => {
-  const { page, button } = storePage()
-  let clicks = 0
-  button.click = () => clicks++
-  page.visit = async (url, fn, args) => fn(...args)
-  page.chrome.tabs = { create() {} }
-  const result = await page.run({
-    action: 'cart',
-    items: [
-      { url, quantity: 1 },
-      { url: url + '2', quantity: 2 }
-    ]
-  })
-  assert.equal(clicks, 1)
-  assert.match(result.results[0], /Нет подтверждения/)
-  assert.equal(result.results.length, 1)
-})
-
-test('search returns links and descriptions from store result rows', () => {
-  const { page } = storePage()
-  page.location = new URL(
-    'https://www.chipdip.ru/search?searchtext=STM32H743ZIT6'
-  )
-  page.document.querySelectorAll = () => [
-    {
-      innerText: offer.title,
-      href: url,
-      closest: () => ({ innerText: offer.title + '\nST' })
-    }
-  ]
-  const [result] = page.readOffers()
-  assert.equal(result.url, url)
-  assert.equal(result.info, 'ST')
 })
 
 test('lookup counts server attempts on success, cache hits and errors', async () => {
@@ -215,7 +135,7 @@ test('lookup counts server attempts on success, cache hits and errors', async ()
     })
     const promise = api.lookup(
       parts[0],
-      [],
+      false,
       new AbortController().signal,
       {},
       'chipdip',
@@ -227,33 +147,59 @@ test('lookup counts server attempts on success, cache hits and errors', async ()
   assert.deepEqual(counts, [2, 0, 1])
 })
 
-test('extension reads commercial terms without choosing a price tier', () => {
-  const { page, field } = storePage()
-  field.dataset.min = '10'
-  field.dataset.step = '5'
-  const ordering = {
-    innerText: 'В наличии 30 шт.\nСрок поставки: 2 дня\n1 250,55 ₽',
-    querySelector: () => field
+test('bulk selection requires verified stock for combined quantities and lot size', () => {
+  for (const fields of [
+    { verified: false },
+    { status: 'unchecked' },
+    { available: null },
+    { available: 4, min_lot: 5 },
+    { available: 3 }
+  ]) {
+    const item = {
+      ...offer,
+      verified: true,
+      status: 'in_stock',
+      available: 10,
+      ...fields
+    }
+    const result = { offers: [item], recommended: url, match: 'exact' }
+    assert.deepEqual(api.advisedOffers(parts, { 1: result }, { 3: offer }), {
+      3: offer
+    })
   }
-  page.document.querySelector = selector =>
-    ({
-      '#content_main h1': { innerText: offer.title },
-      '#ordering': ordering
-    })[selector]
-  const [item] = page.readOffers()
-  assert.equal(item.min_lot, 10)
-  assert.equal(item.step, 5)
-  assert.equal(item.price, 1250.55)
-  assert.equal(item.stock, 'В наличии 30 шт.')
-  assert.equal(item.delivery, 'Срок поставки: 2 дня')
-  ordering.innerText += '\n1 100 ₽'
-  assert.equal(page.readOffers()[0].price, undefined)
 })
 
-test('cancelling extension search stops waiting for a result', async () => {
-  global.window = new EventTarget()
-  const task = new AbortController()
-  const pending = api.extensionRequest('search', ['STM32'], task.signal)
-  task.abort()
-  await assert.rejects(pending, { name: 'AbortError' })
+test('invalid answer is retryable per row, other errors still stop lookup', async () => {
+  const counts = []
+  const request = () =>
+    api.lookup(
+      parts[0],
+      false,
+      new AbortController().signal,
+      {},
+      'chipdip',
+      n => counts.push(n)
+    )
+  const replies = [
+    [
+      502,
+      {
+        code: 'invalid_answer',
+        error: 'Не удалось разобрать ответ',
+        api_calls: 1
+      }
+    ],
+    [200, { offers: [offer], api_calls: 1 }],
+    [502, { error: 'Нет соединения', api_calls: 2 }]
+  ]
+  global.fetch = async () => {
+    const [status, data] = replies.shift()
+    return { ok: status === 200, status, json: async () => data }
+  }
+  const failed = await request()
+  assert.equal(failed.answerError, 'Не удалось разобрать ответ')
+  assert.deepEqual(failed.offers, [])
+  assert.deepEqual((await request()).offers, [offer])
+  await assert.rejects(request(), /Нет соединения/)
+  assert.deepEqual(counts, [1, 1, 2])
 })

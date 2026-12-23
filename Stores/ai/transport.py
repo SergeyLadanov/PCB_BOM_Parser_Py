@@ -1,4 +1,4 @@
-"""Thin HTTP layer shared by the search and model clients."""
+"""Yandex Responses API transport with local attempt accounting."""
 from http.client import HTTPException
 import json
 import time
@@ -8,19 +8,17 @@ from urllib.request import Request, urlopen
 from . import quota
 from .errors import LookupError
 
-SEARCH_URL = 'https://searchapi.api.cloud.yandex.net/v2/web/search'
-MODEL_URL = 'https://ai.api.cloud.yandex.net/v1/chat/completions'
+RESPONSES_URL = 'https://ai.api.cloud.yandex.net/v1/responses'
 RETRY_STATUSES = (429, 500, 502, 503, 504)
 
 
-def _request(url, body, credentials, timeout):
+def _request(body, credentials):
     headers = {
         'Content-Type': 'application/json',
-        'Authorization': 'Api-Key ' + credentials.api_key,
+        'Authorization': 'Bearer ' + credentials.api_key,
+        'x-project': credentials.folder_id,
     }
-    if url == MODEL_URL:
-        headers['OpenAI-Project'] = credentials.folder_id
-    return Request(url, data=json.dumps(body).encode(), headers=headers)
+    return Request(RESPONSES_URL, data=json.dumps(body).encode(), headers=headers)
 
 
 def _status_error(status):
@@ -28,17 +26,19 @@ def _status_error(status):
         return LookupError(
             'Проверьте API-ключ, каталог и права доступа Яндекса.', 401
         )
+    if status == 400:
+        return LookupError('Яндекс отклонил запрос. Проверьте модель и поддержку Responses API с веб-поиском.', 502)
     if status == 429:
         return LookupError('Достигнут лимит запросов Яндекса.', 429)
     return LookupError('Ошибка API Яндекса (HTTP {}).'.format(status), 502)
 
 
-def post(url, body, credentials, timeout=20, retries=1, retry_delay=1):
+def post(body, credentials, timeout, retries=1, retry_delay=1):
     """POST JSON and return the parsed object, retrying transient errors once."""
     attempt = 0
     while True:
         try:
-            request = _request(url, body, credentials, timeout)
+            request = _request(body, credentials)
             quota.reserve_attempt()
             with urlopen(request, timeout=timeout) as response:
                 data = json.loads(response.read(2_000_000))

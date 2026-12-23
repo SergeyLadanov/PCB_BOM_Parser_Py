@@ -2,11 +2,10 @@
 import copy
 from collections import OrderedDict
 import hashlib
-import json
 import threading
 import time
 
-from . import config, model, quota, registry, search
+from . import cards, config, model, parameters, quota, registry
 from .errors import LookupError
 from .quota import reset_usage, usage
 
@@ -21,20 +20,15 @@ def reset_cache():
         _cache.clear()
 
 
-def _cache_key(store, name, query, items, credentials):
-    payload = (
-        'search'
-        if items is None
-        else json.dumps(items, ensure_ascii=False, sort_keys=True)
-    )
+def _cache_key(store, name, query, quantity, credentials):
     raw = '\0'.join(
         (
             store,
             name,
             query,
-            payload,
-            credentials.folder_id if credentials else '',
-            credentials.api_key if credentials else '',
+            str(quantity),
+            credentials.folder_id,
+            credentials.api_key,
             config.model(),
         )
     )
@@ -65,68 +59,64 @@ def _cache_set(key, value):
             _cache.popitem(last=False)
 
 
-def lookup(store, name, query, items=None, credentials=None):
+def lookup(store, name, query, credentials, quantity=1, refresh=False):
     with quota.count_attempts() as calls:
-        result = _lookup(store, name, query, items, credentials)
+        result = _lookup(store, name, query, credentials, quantity, refresh)
         result['api_calls'] = calls()
         return result
 
 
-def _lookup(store, name, query, items, credentials):
+def _lookup(store, name, query, credentials, quantity, refresh):
     store = (store or config.DEFAULT_STORE).strip().lower()
     if not config.enabled():
         raise LookupError('ИИ-подбор отключён на сервере.', 503)
     provider = registry.get(store)
     if not registry.is_enabled(store):
         raise LookupError('Магазин отключён в настройках.', 400)
+    if credentials is None:
+        raise LookupError('Укажите API-ключ и каталог AI Studio.', 401)
 
-    key = _cache_key(store, name, query, items, credentials)
-    cached = _cache_get(key)
+    key = _cache_key(store, name, query, quantity, credentials)
+    cached = None if refresh else _cache_get(key)
     if cached is not None:
         cached['cached'] = True
         return cached
 
-    if items is None:
-        if credentials is None:
-            raise LookupError(
-                'Укажите API-ключ и каталог AI Studio или установите расширение.',
-                401,
-            )
-        items = search.search(
-            query,
-            provider.search_site or provider.site,
-            credentials,
-            config.timeout(),
-        )
+    items, citations = model.search(provider, name, query, quantity, credentials)
+    expected = parameters.parameters(query)
+    candidates = provider.offers(name, items)
+    deadline = time.monotonic() + min(config.timeout(), 10)
+    offers = []
+    manual = []
+    for offer in cards.check(provider, candidates, quantity, deadline):
+        if not parameters.compatible(expected, offer['title']):
+            continue
+        # If neither the search metadata nor a live page backs the URL,
+        # show only the part name for a manual search.
+        if not offer['verified'] and offer['url'] not in citations:
+            manual.append(offer['title'])
+            continue
+        offers.append(offer)
 
+    offers = cards.shortlist(offers)
+    best = next((o for o in offers if o['match'] == 'exact'
+                 and o['status'] not in ('order', 'short')), None)
     result = {
         'store': store,
-        'offers': provider.offers(name, items),
+        'offers': offers,
+        'manual_titles': manual,
         'recommended': None,
-        'match': 'unknown',
-        'reason': '',
+        'match': best['match'] if best else 'unknown',
+        'reason': best['info'] if best else '',
         'cached': False,
-        'warning': None,
     }
-
-    if result['offers'] and credentials is not None:
-        try:
-            choice = model.recommend(
-                name, query, result['offers'], credentials, config.timeout()
-            )
-        except LookupError as exc:
-            result['warning'] = str(exc)
-        else:
-            result['match'] = choice['match']
-            result['reason'] = choice['reason']
-            if choice['id']:
-                result['recommended'] = result['offers'][choice['id'] - 1]['url']
-
-    if result['warning'] is None:
-        _cache_set(key, result)
-    return copy.deepcopy(result)
+    if best:
+        field = 'recommended' if best['status'] == 'in_stock' else 'suggested'
+        result[field] = best['url']
+    _cache_set(key, result)
+    return result
 
 
 def verify(credentials):
     with quota.count_attempts():
-        return model.verify(credentials, config.timeout())
+        return model.verify(credentials)

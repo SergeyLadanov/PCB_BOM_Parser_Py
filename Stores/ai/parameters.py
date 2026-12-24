@@ -12,14 +12,15 @@ _PASSIVE = re.compile(
 )
 _VALUE = re.compile(
     r'(?<![\w.,/])(\d+(?:[.,]\d+)?)\s*'
-    r'(кОм|kOhm|kΩ|МОм|MOhm|MΩ|Ом|Ohm|Ω|мкФ|[uµμ]F|нФ|n[ФF]|пФ|pF|Вт|W|В|V|%)(?!\w)',
+    r'(кОм|kOhm|kΩ|МОм|MOhm|MΩ|Ом|Ohm|Ω|мкФ|[uµμ]F|нФ|n[ФF]|пФ|pF|мВт|mW|Вт|W|В|V|%)(?!\w)',
     re.I,
 )
 _UNITS = {
     'ohm': ('resistance', 1), 'kohm': ('resistance', 1000),
     'mohm': ('resistance', 1000000), 'pf': ('capacitance', 1),
     'nf': ('capacitance', 1000), 'uf': ('capacitance', 1000000),
-    'v': ('voltage', 1), '%': ('tolerance', 1), 'w': ('power', 1),
+    'v': ('voltage', 1), '%': ('tolerance', 1),
+    'w': ('power', 1000), 'mw': ('power', 1),
 }
 
 
@@ -36,7 +37,9 @@ def parameters(text):
             fields[key] = values
     for value, unit in _VALUE.findall(text):
         # Lowercase m is milli, uppercase M is mega. Do not guess ambiguous units.
-        if unit.startswith(('m', 'м')) and unit.lower() != 'мкф':
+        if unit.startswith(('M', 'М')) and unit.lower() in ('mw', 'мвт'):
+            continue
+        if unit.startswith(('m', 'м')) and unit.lower() not in ('мкф', 'mw', 'мвт'):
             continue
         unit = (unit.casefold().replace('вт', 'w').replace('ом', 'ohm').replace('ω', 'ohm')
                 .replace('мк', 'u').replace('μ', 'u')

@@ -32,6 +32,67 @@ test('one query per unique part', () => {
   assert.equal(api.groupParts(parts).length, 1)
 })
 
+function parallelQueue() {
+  const rows = Array.from({ length: 7 }, (_, id) => ({
+    ...parts[0],
+    id,
+    name: 'R' + id
+  }))
+  const empty = { chipdip: {}, elitan: {} }
+  return api.searchQueue(rows, ['chipdip', 'elitan'], empty, empty)
+}
+
+test('five rows start both stores and release a slot only after both replies', async () => {
+  const controller = new AbortController()
+  const started = []
+  const done = api.runSearchQueue(parallelQueue(), controller, job => {
+    return new Promise(resolve => started.push({ job, resolve }))
+  })
+  assert.equal(started.length, 10)
+  started[7].resolve()
+  await new Promise(setImmediate)
+  assert.equal(started.length, 10)
+  started[6].resolve()
+  await new Promise(setImmediate)
+  assert.deepEqual(
+    started.slice(10).map(({ job }) => [job.group[0].id, job.store]),
+    [
+      [5, 'chipdip'],
+      [5, 'elitan']
+    ]
+  )
+  controller.abort()
+  started.forEach(item => item.resolve())
+  await done
+  assert.equal(started.length, 12)
+})
+
+test('shared requests run once even with distinct catalog terms', async () => {
+  const rows = parts.map(p => ({ ...p, elitanQuery: String(p.id) }))
+  const empty = { chipdip: {}, elitan: {} }
+  const queue = api.searchQueue(rows, ['chipdip', 'elitan'], empty, empty)
+  const started = []
+  await api.runSearchQueue(queue, new AbortController(), async job => {
+    started.push(job)
+  })
+  assert.deepEqual(started, queue)
+})
+
+test('shared failure aborts other stores and stops pending rows', async () => {
+  const controller = new AbortController()
+  let started = 0
+  const done = api.runSearchQueue(parallelQueue(), controller, async () => {
+    if (++started === 1) throw new Error('quota')
+    if (started > 2) return
+    await new Promise(resolve =>
+      controller.signal.addEventListener('abort', resolve)
+    )
+  })
+  await assert.rejects(done, /quota/)
+  assert.equal(controller.signal.aborted, true)
+  assert.equal(started, 10)
+})
+
 test('Elitan shows the assessment beside the offer outside details', () => {
   const React = require('react')
   const { renderToStaticMarkup } = require('react-dom/server')

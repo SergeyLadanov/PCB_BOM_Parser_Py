@@ -4,6 +4,7 @@ import {
   AiStatus,
   aiStatus,
   searchQueue,
+  runSearchQueue,
   Store,
   SearchJob,
   lookup,
@@ -58,10 +59,7 @@ export default function ChipdipForm({
     useState<Record<Store, Record<number, Lookup>>>(emptyResults)
   const [notice, setNotice] = useState('')
   const [stats, setStats] = useState(initial)
-  const [active, setActive] = useState<{
-    store: Store
-    ids: Set<number>
-  } | null>(null)
+  const [active, setActive] = useState<Map<number, Store[]> | null>(null)
   const [queued, setQueued] = useState(new Set<number>())
   const controller = useRef<AbortController>()
   const auth = useMemo(() => new AuthStorage(), [])
@@ -116,18 +114,22 @@ export default function ChipdipForm({
     const headers = auth.Headers()
     controller.current = task
     // A row is complete once its last requested store has replied.
-    const remaining = new Map<number, SearchJob>()
-    queue.forEach(job => job.group.forEach(p => remaining.set(p.id, job)))
+    const remaining = new Map<number, number>()
+    for (const job of queue)
+      for (const { id } of job.group)
+        remaining.set(id, (remaining.get(id) || 0) + 1)
+    const running = new Map<number, Store[]>()
+    setQueued(new Set(remaining.keys()))
     const found = new Set<number>()
     setVisible(true)
     setStats({ ...initial, total: remaining.size })
     setNotice('')
     try {
-      for (const job of queue) {
+      await runSearchQueue(queue, task, async job => {
         const { store, group } = job
-        const ids = new Set(group.map(p => p.id))
-        setQueued(new Set(remaining.keys()))
-        setActive({ store, ids })
+        for (const { id } of group)
+          running.set(id, [...(running.get(id) || []), store])
+        setActive(new Map(running))
         const result = await lookup(
           {
             ...group[0],
@@ -151,8 +153,17 @@ export default function ChipdipForm({
           return { ...prev, [store]: next }
         })
         if (result.offers.length) group.forEach(p => found.add(p.id))
-        const completed = group.filter(p => remaining.get(p.id) === job)
-        completed.forEach(p => remaining.delete(p.id))
+        const completed = group.filter(({ id }) => {
+          const others = running.get(id).filter(s => s !== store)
+          if (others.length) running.set(id, others)
+          else running.delete(id)
+          const left = remaining.get(id) - 1
+          if (left) remaining.set(id, left)
+          else remaining.delete(id)
+          return !left
+        })
+        setActive(new Map(running))
+        setQueued(new Set(remaining.keys()))
         const matches = completed.filter(p => found.has(p.id)).length
         setStats(s => ({
           ...s,
@@ -161,10 +172,10 @@ export default function ChipdipForm({
           cached: s.cached + Number(!!result.cached),
           failed: s.failed + Number(!!result.answerError)
         }))
-      }
-      setNotice('Поиск завершён')
+      })
+      if (!task.signal.aborted) setNotice('Поиск завершён')
     } catch (error) {
-      if (!task.signal.aborted) setNotice((error as Error).message)
+      if (controller.current === task) setNotice((error as Error).message)
     } finally {
       if (controller.current === task) {
         controller.current = undefined
@@ -177,7 +188,7 @@ export default function ChipdipForm({
   const renderAi: RenderAi = (index, onVisit) => {
     const part = parts[index]
     const id = part.id
-    const current = active?.ids.has(id)
+    const current = active?.get(id)
     const missing = enabled.filter(
       store => !results[store][id] && !choices[store][id]
     )
@@ -218,7 +229,7 @@ export default function ChipdipForm({
         {current ? (
           <span className="small text-nowrap">
             <Spinner />
-            {labels[active.store]}…
+            {current.map(store => labels[store]).join(', ')}…
           </span>
         ) : queued.has(id) ? (
           <span className="small text-body-secondary text-nowrap">
@@ -316,7 +327,7 @@ export default function ChipdipForm({
               Остановить поиск
             </button>
             <span className="small" role="status">
-              {busy ? 'Поиск · ' + labels[active.store] : notice}
+              {busy ? 'Идёт поиск…' : notice}
             </span>
             {!busy && enabled.length > 0 && (
               <span className="small text-body-secondary">

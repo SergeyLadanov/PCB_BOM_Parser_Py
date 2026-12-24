@@ -185,3 +185,43 @@ export function searchQueue(
   }
   return queue
 }
+
+export async function runSearchQueue(
+  queue: SearchJob[],
+  controller: AbortController,
+  search: (job: SearchJob) => Promise<void>
+) {
+  // Duplicate rows can share a request in one store but differ in another.
+  const rows = new Map<number, number[]>()
+  queue.forEach((job, index) => {
+    for (const { id } of job.group) {
+      if (!rows.has(id)) rows.set(id, [])
+      rows.get(id).push(index)
+    }
+  })
+  const unique = new Map<string, number[]>()
+  for (const jobs of rows.values()) unique.set(jobs.join(','), jobs)
+  const pending = Array.from(unique.values())
+  let next = 0
+  const started = new Map<number, Promise<void>>()
+  async function run(job: SearchJob) {
+    try {
+      await search(job)
+    } catch (error) {
+      controller.abort()
+      throw error
+    }
+  }
+  async function worker() {
+    while (!controller.signal.aborted && next < pending.length) {
+      const row = pending[next++]
+      await Promise.all(
+        row.map(index => {
+          if (!started.has(index)) started.set(index, run(queue[index]))
+          return started.get(index)
+        })
+      )
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(5, unique.size) }, worker))
+}

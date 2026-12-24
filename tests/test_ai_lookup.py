@@ -241,6 +241,30 @@ def test_elitan_direct(client, monkeypatch, name, query, term, good, bad):
     assert [o['url'] for o in result['offers']] == ['https://www.elitan.ru/price/item2']
 
 
+@pytest.mark.parametrize('alias', [
+    'SMRES/0603-4K7-F', 'SMCCAP/0603-16-0.1-K-X7R', 'SMTCAP/D-10-100.0-K-0R9',
+])
+def test_elitan_exact_alias_in_full_name(client, monkeypatch, alias):
+    def catalog(term, timeout):
+        assert term == alias
+        return [
+            dict(Ntovara=1, partname='OTHER@OEM', partname_full=f'OTHER@OEM, {alias}X'),
+            dict(Ntovara=2, partname='MPN123@OEM', partname_full=f'MPN123@OEM, {alias}@OEM'),
+        ]
+
+    def assess(req, timeout):
+        candidate, = json.loads(json.loads(req.data)['input'])['candidates']
+        assert candidate['marking'] == 'MPN123'
+        assert alias in candidate['description']
+        return assessment({'id': candidate['id']})
+
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', catalog)
+    monkeypatch.setattr(transport, 'urlopen', assess)
+    part = dict(store='elitan', name=alias, query=alias)
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert result['suggested'] == 'https://www.elitan.ru/price/item2'
+
+
 def test_elitan_marking_and_formatted_assessment(client, monkeypatch):
     def respond(req, timeout):
         candidate, = json.loads(json.loads(req.data)['input'])['candidates']
@@ -266,6 +290,21 @@ def test_elitan_assessment_failure_keeps_links_and_allows_retry(client, monkeypa
     assert first['assessment_failed']
     retry = client.post('/ai/lookup', headers=headers(), json=part).json
     assert retry['suggested'] == first['offers'][0]['url']
+
+
+@pytest.mark.parametrize('note, expected', [
+    ('SPDT, coil 12V, contacts 5V DC', False),
+    ('SPDT, coil voltage: 5V, contacts 12V DC', True),
+    ('SPDT, 12V coil, 5V contacts', False),
+    ('SPDT, contacts 5V DC', False),
+    ('Реле SPDT, напряжение катушки: 12 В, контакты 5 В', False),
+    ('Реле SPDT, катушка 5 В, контакты 12 В', True),
+    ('Реле SPDT, обмотка 4,5 В, контакты 5 В', False),
+    ('Реле SPDT 5V 12V', False),
+])
+def test_elitan_relay_coil_voltage(note, expected):
+    from Stores.ai.providers.elitan import _matches
+    assert _matches('Relay 5V SPDT', 'RELAY@OEM', {'bignote': note}) is expected
 
 
 def test_elitan_relay_retry(client, monkeypatch):
@@ -409,9 +448,12 @@ def test_cache_isolated_by_key_and_folder(client, monkeypatch):
 @pytest.mark.parametrize('field, value', [
     ('quantity', -1), ('quantity', True), ('quantity', 0), ('quantity', 1.1),
     ('quantity', 2**53), ('quantity', '1'), ('refresh', 1), ('refresh', 'yes'),
+    ('name', 'A' * 301), ('query', ''), ('catalog_term', 'B' * 301),
 ])
 def test_invalid_lookup_options(client, field, value):
-    assert client.post('/ai/lookup', json={**PART, field: value}).status_code == 400
+    response = client.post('/ai/lookup', json={**PART, field: value})
+    assert response.status_code == 400
+    assert response.json['code'] == 'invalid_part'
 
 
 def card(stock, title=MPN):

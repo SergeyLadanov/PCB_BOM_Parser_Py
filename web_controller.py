@@ -243,7 +243,7 @@ def ai_verify():
 
 def __lookup(store=None):
     if not request.content_length or request.content_length > AI_MAX_BODY:
-        return {'error': 'Неверный размер запроса.'}, 400
+        return {'code': 'invalid_part', 'error': 'Неверный размер запроса.'}, 400
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return {
@@ -254,15 +254,16 @@ def __lookup(store=None):
         return {'error': 'Укажите магазин.'}, 400
     if not all(__Text(data.get(key)) for key in ('name', 'query')):
         return {
+            'code': 'invalid_part',
             'error': 'Укажите наименование и запрос длиной до 300 символов.'
         }, 400
     catalog_term = data.get('catalog_term', '')
     if catalog_term != '' and not __Text(catalog_term):
-        return {'error': 'Проверьте маркировку для поиска в прайсе.'}, 400
+        return {'code': 'invalid_part', 'error': 'Проверьте маркировку для поиска в прайсе.'}, 400
     quantity = data.get('quantity', 1)
     refresh = data.get('refresh', False)
     if type(quantity) is not int or not 1 <= quantity <= 2**53 - 1 or type(refresh) is not bool:
-        return {'error': 'Проверьте количество и режим обновления.'}, 400
+        return {'code': 'invalid_part', 'error': 'Проверьте количество и режим обновления.'}, 400
     if 'offers' in data:
         return {'error': 'ИИ ищет товары самостоятельно. Уберите поле offers.'}, 400
     credentials = ai_credentials.resolve(request)

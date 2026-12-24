@@ -147,8 +147,10 @@ export async function lookup(
   const data = await response.json().catch(() => ({}))
   if (Number.isSafeInteger(data.api_calls) && data.api_calls >= 0)
     onCalls?.(data.api_calls)
-  // A malformed answer is specific to this part. Keep the row retryable,
-  // but let shared failures (credentials, transport, limits) stop the batch.
+  // Only explicitly row-specific failures may leave the queue running.
+  if (response.status === 400 && data.code === 'invalid_part') {
+    return { offers: [], answerError: data.error || 'Проверьте данные строки.' }
+  }
   if (response.status === 502 && data.code === 'invalid_answer') {
     return { offers: [], answerError: data.error || 'ИИ не вернул результат.' }
   }

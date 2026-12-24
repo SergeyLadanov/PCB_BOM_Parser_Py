@@ -267,7 +267,7 @@ export default function ChipdipForm({
               <span className="ms-3 small fw-normal" role="status">
                 {busy && <Spinner />}Обработано строк {stats.done} из{' '}
                 {stats.total} · с карточками {stats.found}
-                {stats.failed > 0 && ' · ошибок ответа ' + stats.failed}
+                {stats.failed > 0 && ' · ошибок поиска ' + stats.failed}
               </span>
             )}
           </summary>

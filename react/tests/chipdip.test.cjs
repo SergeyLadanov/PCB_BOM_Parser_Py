@@ -78,6 +78,30 @@ test('shared requests run once even with distinct catalog terms', async () => {
   assert.deepEqual(started, queue)
 })
 
+test('invalid part leaves both stores and pending rows running', async t => {
+  const controller = new AbortController()
+  const queue = parallelQueue()
+  const results = []
+  t.mock.method(global, 'fetch', async (_, { body }) => {
+    const { name } = JSON.parse(body)
+    const ok = name !== 'R0'
+    return {
+      ok,
+      status: ok ? 200 : 400,
+      json: async () =>
+        ok ? { offers: [offer] } : { code: 'invalid_part', error: 'Длина' }
+    }
+  })
+  await api.runSearchQueue(queue, controller, async ({ group, store }) => {
+    results.push(
+      await api.lookup(group[0], false, controller.signal, {}, store)
+    )
+  })
+  assert.equal(controller.signal.aborted, false)
+  assert.equal(results.filter(r => r.answerError === 'Длина').length, 2)
+  assert.equal(results.filter(r => r.offers.length).length, 12)
+})
+
 test('shared failure aborts other stores and stops pending rows', async () => {
   const controller = new AbortController()
   let started = 0

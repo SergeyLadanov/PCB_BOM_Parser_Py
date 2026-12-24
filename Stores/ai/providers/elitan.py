@@ -46,6 +46,20 @@ def _catalog(term, timeout):
 
 _QUARTZ = re.compile(r'HC-?49S[\s-]+(\d+(?:[.,]\d+)?)\s*(?:МГц|MHz)', re.I)
 _RELAY = re.compile(r'(?:Relay|Реле)\s+(\d+)\s*[VВ]\s+SPDT', re.I)
+_CATALOG_PREFIXES = ('SMTCAP/', 'SMCCAP/', 'SMRES/')
+_VOLTAGE = r'(?<!\d)(?<!\d[.,])(\d+(?:[.,]\d+)?)\s*[VВ](?:\s*(?:DC|AC))?\b'
+_COIL = r'\b(?:coil(?:\s+voltage)?|катушк[аи]|обмотк[аи])\b'
+_COIL_VOLTAGE = re.compile(rf'{_COIL}\s*[:=–-]?\s*{_VOLTAGE}|{_VOLTAGE}\s+{_COIL}', re.I)
+
+
+def _matches_coil(note, voltage):
+    values = [a or b for a, b in _COIL_VOLTAGE.findall(note)]
+    if not values:
+        # Short descriptions such as "Реле 5VDC SPDT" omit the coil label.
+        for field in re.split(r'[;\n]|(?<!\d),|,(?!\d)', note):
+            if not re.search(r'\b(?:contacts?|контакт\w*|коммут\w*)\b', field, re.I):
+                values.extend(re.findall(_VOLTAGE, field, re.I))
+    return {Decimal(v.replace(',', '.')) for v in values} == {Decimal(voltage)}
 
 
 def _plain(value):
@@ -80,15 +94,11 @@ def _matches(term, title, row):
     if relay:
         note = _plain(row.get('bignote'))
         return bool(
-            re.search(rf'(?<![\d.,]){relay[1]}\s*[VВ](?:DC)?\b', note, re.I)
+            _matches_coil(note, relay[1])
             and re.search(r'\bSPDT\b|1\s*Form\s*C\b|одна группа на переключение', note, re.I)
         )
 
-    # The first name is the manufacturer's MPN. Elitan's equivalent
-    # SMTCAP/SMCCAP/SMRES designation often appears only in partname_full.
     names = [title, marking]
-    if term.upper().startswith(('SMTCAP/', 'SMCCAP/', 'SMRES/')):
-        names.extend(x.strip().split('@', 1)[0] for x in _plain(row.get('partname_full')).split(','))
     pattern = term.casefold()
     # A missing ESR suffix is valid for a tantalum capacitor.
     patterns = [pattern]
@@ -119,7 +129,7 @@ class ElitanProvider(Provider):
             self._mpn_token(name)[1] or _QUARTZ.fullmatch(name) or _RELAY.fullmatch(name)
         ):
             return name
-        if self._term.fullmatch(catalog_term) and catalog_term.startswith(('SMTCAP/', 'SMCCAP/', 'SMRES/')):
+        if self._term.fullmatch(catalog_term) and catalog_term.upper().startswith(_CATALOG_PREFIXES):
             return catalog_term
         return None
 
@@ -140,6 +150,20 @@ class ElitanProvider(Provider):
                 break
         return list(terms.values())
 
+    def _matching_name(self, name, term, title, row):
+        # Check both constraints against the same designation. Only Elitan
+        # catalog codes can match an alias of the primary manufacturer MPN.
+        names = [title]
+        if term.upper().startswith(_CATALOG_PREFIXES):
+            for alias in _plain(row.get('partname_full')).split(','):
+                if alias.strip().upper().startswith(_CATALOG_PREFIXES):
+                    names.append(alias.strip())
+        for candidate in names:
+            marking = candidate.split('@', 1)[0].strip()
+            if self.matches_title(name, marking) and _matches(term, candidate, row):
+                return candidate
+        return None
+
     def resolve(self, name, terms, deadline):
         offers = {}
         failed = False
@@ -156,13 +180,17 @@ class ElitanProvider(Provider):
                 title = _plain(row['partname'])
                 marking = title.split('@', 1)[0].strip()
                 url = f"https://www.elitan.ru/price/item{row.get('Ntovara')}"
-                if not self.validate_url(url) or not self.matches_title(name, marking):
+                if not marking or not self.validate_url(url):
                     continue
-                if not _matches(term['title'], title, row):
+                matched = self._matching_name(name, term['title'], title, row)
+                if not matched:
                     continue
+                description = _plain(row.get('bignote'))
+                if matched != title:
+                    description = f'Маркировка Элитана: {matched}. {description}'
                 offers.setdefault(url, {
                     'title': title, 'url': url, 'info': term['info'],
-                    'description': _plain(row.get('bignote'))[:500],
+                    'description': description[:500],
                     'match': 'unknown', 'verified': False, 'status': 'unchecked', 'stock': None,
                 })
                 if len(offers) == 3:

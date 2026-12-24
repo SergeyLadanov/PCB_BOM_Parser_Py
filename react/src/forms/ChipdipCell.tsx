@@ -10,6 +10,7 @@ function MatchBadge({ match }: { match?: Match }) {
 }
 
 interface Props {
+  store: 'chipdip' | 'elitan'
   part: Part
   result?: Lookup
   chosen?: Offer
@@ -20,6 +21,7 @@ interface Props {
 }
 
 export default function ChipdipCell({
+  store,
   part,
   result,
   chosen,
@@ -28,11 +30,16 @@ export default function ChipdipCell({
   onSelect,
   onVisit
 }: Props) {
+  const elitan = store === 'elitan'
   const offers = result?.offers ?? (chosen ? [chosen] : [])
   const recommended = offers.find(o => o.url === result?.recommended)
   const suggested = offers.find(o => o.url === result?.suggested)
   const primary = chosen ?? recommended ?? suggested
-  const others = offers.filter(o => o.url !== primary?.url)
+  const extraSuggestion =
+    elitan && suggested?.url !== primary?.url ? suggested : undefined
+  const others = offers.filter(
+    o => o.url !== primary?.url && o.url !== extraSuggestion?.url
+  )
   const renderOffer = (offer: Offer) => (
     <div key={offer.url} className="form-check my-1">
       <input
@@ -56,13 +63,15 @@ export default function ChipdipCell({
         ))}
       {offer.url === suggested?.url && (
         <span className="badge text-bg-secondary ms-1">
-          По мнению ИИ подходит
+          Подходит по мнению ИИ
         </span>
       )}
       <div className="text-body-secondary">
         {offer.verified === false && (
           <div className="text-warning-emphasis">
-            Не проверено · данные веб-поиска
+            {elitan
+              ? 'Из прайса · наличие не проверено'
+              : 'Не проверено · данные веб-поиска'}
           </div>
         )}
         {offer.status === 'unknown' && <div>Наличие неизвестно</div>}
@@ -125,22 +134,37 @@ export default function ChipdipCell({
           ))}
         </div>
       )}
-      {!primary && offers.length > 0 && (
+      {!primary && !elitan && offers.length > 0 && (
         <div>Нет рекомендации · выберите вручную</div>
       )}
+      {elitan && result && offers.length > 0 && !suggested && !recommended && (
+        <div className="text-warning-emphasis">
+          {result.assessment_failed
+            ? 'Не удалось получить оценку ИИ'
+            : 'ИИ не подтвердил совпадение'}
+        </div>
+      )}
       {primary && renderOffer(primary)}
+      {extraSuggestion && renderOffer(extraSuggestion)}
+      {elitan && !primary && others.map(renderOffer)}
       {result && (
         <details>
           <summary className="text-primary-emphasis">
-            Подробнее{others.length > 0 && ' · ещё ' + others.length}
+            Подробнее
+            {(!elitan || primary) &&
+              others.length > 0 &&
+              ' · ещё ' + others.length}
           </summary>
           {primary?.info && primary.info !== result.reason && (
             <div>{primary.info}</div>
           )}
           {result.reason && (
-            <div className="my-1">Мнение ИИ — {result.reason}</div>
+            <div className="my-1">
+              {(!elitan || suggested) && 'Мнение ИИ — '}
+              {result.reason}
+            </div>
           )}
-          {others.map(renderOffer)}
+          {(!elitan || primary) && others.map(renderOffer)}
           <div className="text-body-secondary">Запрос — {part.query}</div>
           {onSearch && !chosen && !result.answerError && (
             <button
@@ -154,7 +178,7 @@ export default function ChipdipCell({
           )}
         </details>
       )}
-      {(!result || result.answerError) && !chosen && onSearch && (
+      {result?.answerError && !chosen && onSearch && (
         <button
           type="button"
           className="btn btn-sm btn-outline-secondary"
@@ -162,7 +186,7 @@ export default function ChipdipCell({
           disabled={busy}
           onClick={onSearch}
         >
-          {result ? 'Повторить' : 'Найти'}
+          Повторить
         </button>
       )}
     </div>

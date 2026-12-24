@@ -25,6 +25,7 @@ export interface Lookup {
   store?: string
   offers: Offer[]
   suggested?: string | null
+  assessment_failed?: boolean
   recommended?: string | null
   match?: Match
   reason?: string
@@ -47,6 +48,7 @@ export interface Part {
   designator: string
   name: string
   query: string
+  elitanQuery?: string
   quantity: number
 }
 
@@ -55,35 +57,18 @@ export const MATCH_LABELS: Record<Match, string> = {
   unknown: 'не определено'
 }
 
-export const groupParts = (parts: Part[]) => {
+export const groupParts = (parts: Part[], store?: Store) => {
   const groups = new Map<string, Part[]>()
   for (const part of parts) {
-    const key = JSON.stringify([part.name.trim(), part.query])
+    const key = JSON.stringify([
+      part.name.trim(),
+      part.query,
+      store === 'elitan' ? part.elitanQuery : null
+    ])
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key).push(part)
   }
   return Array.from(groups.values())
-}
-
-export function collectCart(parts: Part[], selected: Record<number, Offer>) {
-  const cart = new Map<
-    string,
-    { url: string; title: string; quantity: number }
-  >()
-  for (const { id, quantity } of parts) {
-    const offer = selected[id]
-    if (!offer) continue
-    const key = offer.url
-    const total = (cart.get(key)?.quantity ?? 0) + quantity
-    if (
-      !Number.isSafeInteger(quantity) ||
-      quantity <= 0 ||
-      !Number.isSafeInteger(total)
-    )
-      return null
-    cart.set(key, { url: key, title: offer.title, quantity: total })
-  }
-  return Array.from(cart.values())
 }
 
 /**
@@ -120,12 +105,6 @@ export function advisedOffers(
   return next
 }
 
-export const specLine = (name: string, quantity: number) =>
-  name.replace(/[\r\n\t]+/g, ' ').trim() + '\t' + quantity
-
-export const partNumber = (title: string) =>
-  title.split(/,\s+|\s+[|–—]\s+/)[0].trim()
-
 function errorMessage(status: number, fallback: string) {
   if (status === 401)
     return 'Проверьте API-ключ, каталог и права доступа. Ключ можно ввести в меню «Войти».'
@@ -158,6 +137,8 @@ export async function lookup(
       store,
       name: part.name,
       query: part.query,
+      catalog_term:
+        store === 'elitan' ? part.elitanQuery || undefined : undefined,
       quantity: part.quantity,
       refresh
     }),
@@ -177,4 +158,30 @@ export async function lookup(
     )
   }
   return data as Lookup
+}
+
+export type Store = 'chipdip' | 'elitan'
+
+export interface SearchJob {
+  store: Store
+  group: Part[]
+}
+
+export function searchQueue(
+  parts: Part[],
+  stores: Store[],
+  results: Record<Store, Record<number, Lookup>>,
+  selected: Record<Store, Record<number, Offer>>
+): SearchJob[] {
+  const queue: SearchJob[] = []
+  for (const rows of groupParts(parts.filter(p => p.quantity > 0))) {
+    for (const store of stores) {
+      const pending = rows.filter(
+        p => !results[store][p.id] && !selected[store][p.id]
+      )
+      for (const group of groupParts(pending, store))
+        queue.push({ store, group })
+    }
+  }
+  return queue
 }

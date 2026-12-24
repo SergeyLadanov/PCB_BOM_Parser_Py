@@ -11,7 +11,8 @@
             "module": "flask",
             "env": {
                 "FLASK_APP": "web_controller.py",
-                "FLASK_DEBUG": "1"
+                "FLASK_DEBUG": "1",
+                "AI_STORES": "chipdip,elitan"
             },
             "args": [
                 "run",
@@ -36,7 +37,8 @@
             "module": "flask",
             "env": {
                 "FLASK_APP": "web_controller.py",
-                "FLASK_DEBUG": "1"
+                "FLASK_DEBUG": "1",
+                "AI_STORES": "chipdip,elitan"
             },
             "args": [
                 "run",

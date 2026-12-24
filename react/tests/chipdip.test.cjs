@@ -28,36 +28,50 @@ const parts = [1, 3, 4].map(id => ({
   quantity: id
 }))
 
-test('one query per unique part, only selected rows contribute to the cart', () => {
+test('one query per unique part', () => {
   assert.equal(api.groupParts(parts).length, 1)
-  const selections = { 1: offer, 4: offer }
-  assert.deepEqual(api.collectCart(parts, selections), [
-    { ...offer, quantity: 5 }
-  ])
-  assert.deepEqual(
-    api.collectCart([{ ...parts[2], quantity: 20 }], selections),
-    [{ ...offer, quantity: 20 }]
-  )
-  assert.deepEqual(api.collectCart(parts, {}), [])
-  assert.equal(api.specLine(api.partNumber(offer.title), 5), 'STM32H743ZIT6\t5')
-  assert.equal(api.specLine('10\tкОм\n0603', 2), '10 кОм 0603\t2')
 })
 
-test('separate offers for same MPN and invalid cart quantities', () => {
-  assert.equal(
-    api.collectCart(parts, { 1: offer, 4: { ...offer, url: url + '2' } })
-      .length,
-    2
+test('Elitan shows the assessment beside the offer outside details', () => {
+  const React = require('react')
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const cell = {}
+  const source = fs.readFileSync(
+    path.join(__dirname, '../src/forms/ChipdipCell.tsx'),
+    'utf8'
   )
-  for (const quantity of [0, -1, 1.1, Number.MAX_SAFE_INTEGER]) {
-    assert.equal(
-      api.collectCart([{ ...parts[0], quantity }, parts[2]], {
-        1: offer,
-        4: offer
-      }),
-      null
-    )
+  new Function(
+    'exports',
+    'require',
+    ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        jsx: ts.JsxEmit.ReactJSX,
+        target: ts.ScriptTarget.ES2020
+      }
+    }).outputText
+  )(cell, name => (name === '../ts/chipdip' ? api : require(name)))
+  const item = {
+    title: 'STM32H743ZIT6@ST',
+    url: 'https://www.elitan.ru/price/item17',
+    verified: false
   }
+  const render = result =>
+    renderToStaticMarkup(
+      React.createElement(cell.default, {
+        store: 'elitan',
+        part: parts[0],
+        result: { offers: [item], ...result }
+      })
+    ).split('<details')[0]
+  const positive = render({ suggested: item.url })
+  assert.match(positive, /Подходит по мнению ИИ/)
+  assert.match(positive, /наличие не проверено/)
+  assert.match(render({}), /ИИ не подтвердил совпадение/)
+  assert.match(
+    render({ assessment_failed: true }),
+    /Не удалось получить оценку ИИ/
+  )
 })
 
 test('AI advice fills only rows without a manual choice', () => {
@@ -202,4 +216,45 @@ test('invalid answer is retryable per row, other errors still stop lookup', asyn
   assert.deepEqual((await request()).offers, [offer])
   await assert.rejects(request(), /Нет соединения/)
   assert.deepEqual(counts, [1, 1, 2])
+})
+
+test('search queues all positive rows in both stores, without a batch cap', () => {
+  const rows = Array.from({ length: 14 }, (_, id) => ({
+    id,
+    name: 'R' + id,
+    query: 'R' + id,
+    quantity: id
+  }))
+  const empty = { chipdip: {}, elitan: {} }
+  const queue = api.searchQueue(rows, ['chipdip', 'elitan'], empty, empty)
+  assert.equal(queue.length, 26)
+  assert.deepEqual(
+    queue.slice(-2).map(job => [job.store, job.group[0].id]),
+    [
+      ['chipdip', 13],
+      ['elitan', 13]
+    ]
+  )
+  assert.deepEqual(api.searchQueue(rows, [], empty, empty), [])
+})
+
+test('resume skips only completed or selected store rows and separates catalog terms', () => {
+  const rows = parts.map(p => ({ ...p, elitanQuery: 'term' + p.id }))
+  const results = {
+    chipdip: { 1: { offers: [] } },
+    elitan: { 3: { offers: [offer] } }
+  }
+  const selected = { chipdip: {}, elitan: { 4: offer } }
+  const queue = api.searchQueue(rows, ['chipdip', 'elitan'], results, selected)
+  assert.deepEqual(
+    queue.map(job => [job.store, job.group.map(p => p.id)]),
+    [
+      ['chipdip', [3, 4]],
+      ['elitan', [1]]
+    ]
+  )
+  assert.equal(
+    api.searchQueue(rows, ['elitan'], results, { elitan: {} }).length,
+    2
+  )
 })

@@ -5,6 +5,7 @@ API_KEY_ENV = 'YANDEX_API_KEY'
 FOLDER_ID_ENV = 'YANDEX_FOLDER_ID'
 DEFAULT_MODEL = 'aliceai-llm'
 DEFAULT_STORE = 'chipdip'
+DEFAULT_STORES = (DEFAULT_STORE, 'elitan')
 
 
 def _flag(name, default):
@@ -27,9 +28,9 @@ def enabled():
 
 
 def stores():
-    raw = os.getenv('AI_STORES', DEFAULT_STORE)
+    raw = os.getenv('AI_STORES', '')
     items = [item.strip().lower() for item in raw.split(',') if item.strip()]
-    return items or [DEFAULT_STORE]
+    return items or list(DEFAULT_STORES)
 
 
 def model():

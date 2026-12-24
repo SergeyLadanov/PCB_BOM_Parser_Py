@@ -20,12 +20,13 @@ def reset_cache():
         _cache.clear()
 
 
-def _cache_key(store, name, query, quantity, credentials):
+def _cache_key(store, name, query, quantity, credentials, catalog_term=''):
     raw = '\0'.join(
         (
             store,
             name,
             query,
+            catalog_term,
             str(quantity),
             credentials.folder_id,
             credentials.api_key,
@@ -59,14 +60,14 @@ def _cache_set(key, value):
             _cache.popitem(last=False)
 
 
-def lookup(store, name, query, credentials, quantity=1, refresh=False):
+def lookup(store, name, query, credentials, quantity=1, refresh=False, catalog_term=''):
     with quota.count_attempts() as calls:
-        result = _lookup(store, name, query, credentials, quantity, refresh)
+        result = _lookup(store, name, query, credentials, quantity, refresh, catalog_term)
         result['api_calls'] = calls()
         return result
 
 
-def _lookup(store, name, query, credentials, quantity, refresh):
+def _lookup(store, name, query, credentials, quantity, refresh, catalog_term):
     store = (store or config.DEFAULT_STORE).strip().lower()
     if not config.enabled():
         raise LookupError('ИИ-подбор отключён на сервере.', 503)
@@ -76,30 +77,48 @@ def _lookup(store, name, query, credentials, quantity, refresh):
     if credentials is None:
         raise LookupError('Укажите API-ключ и каталог AI Studio.', 401)
 
-    key = _cache_key(store, name, query, quantity, credentials)
+    key = _cache_key(store, name, query, quantity, credentials, catalog_term)
     cached = None if refresh else _cache_get(key)
     if cached is not None:
         cached['cached'] = True
         return cached
 
     search_name = parameters.search_name(name, query)
-    items, citations = model.search(provider, search_name, query, quantity, credentials)
+    direct = provider.direct_term(name, catalog_term) if provider.query_prompt else None
+    if direct:
+        items, citations = [{'title': direct}], set()
+    else:
+        items, citations = model.search(provider, search_name, query, quantity, credentials)
     expected = parameters.parameters(query)
     candidates = provider.offers(name, items)
-    deadline = time.monotonic() + min(config.timeout(), 10)
+    deadline = time.monotonic() + min(config.timeout(), 25 if provider.query_prompt else 10)
     offers = []
     manual = []
-    for offer in cards.check(provider, candidates, quantity, deadline):
+    if provider.query_prompt:
+        candidates = [c for c in candidates if parameters.compatible(expected, c['title'])]
+        checked = provider.resolve(name, candidates, deadline)
+    else:
+        checked = cards.check(provider, candidates, quantity, deadline)
+    for offer in checked:
         if not parameters.compatible(expected, offer['title']):
             continue
         # If neither the search metadata nor a live page backs the URL,
         # show only the part name for a manual search.
-        if not offer['verified'] and offer['url'] not in citations:
+        if not provider.query_prompt and not offer['verified'] and offer['url'] not in citations:
             manual.append(offer['title'])
             continue
         offers.append(offer)
 
     offers = cards.shortlist(offers)
+    assessment_failed = False
+    assessment_reason = ''
+    if provider.query_prompt and offers:
+        try:
+            assessment_reason = model.assess_catalog(provider, search_name, query, offers, credentials)
+        except LookupError as error:
+            if error.status != 502:
+                raise
+            assessment_failed = True
     best = next((o for o in offers if o['match'] == 'exact'
                  and o['status'] not in ('order', 'short')), None)
     result = {
@@ -108,13 +127,19 @@ def _lookup(store, name, query, credentials, quantity, refresh):
         'manual_titles': manual,
         'recommended': None,
         'match': best['match'] if best else 'unknown',
-        'reason': best['info'] if best else '',
+        'reason': best['info'] if best else assessment_reason,
         'cached': False,
     }
+    if direct and not offers:
+        result['reason'] = f'Нет точного совпадения в прайсе для «{direct}».'
     if best:
         field = 'recommended' if best['status'] == 'in_stock' else 'suggested'
         result[field] = best['url']
-    _cache_set(key, result)
+    if assessment_failed:
+        result['assessment_failed'] = True
+        result['reason'] = 'Не удалось получить оценку ИИ. Можно повторить поиск.'
+    else:
+        _cache_set(key, result)
     return result
 
 

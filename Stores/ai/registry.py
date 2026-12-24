@@ -2,10 +2,12 @@
 from . import config
 from .errors import LookupError
 from .providers.chipdip import provider as chipdip
+from .providers.elitan import provider as elitan
 
 
 PROVIDERS = {
     chipdip.store: chipdip,
+    elitan.store: elitan,
 }
 
 

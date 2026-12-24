@@ -86,14 +86,14 @@ def test_status_reports_request_key_and_server_configuration(client, monkeypatch
         'enabled': True,
         'server_configured': False,
         'request_key': False,
-        'stores': ['chipdip'],
+        'stores': ['chipdip', 'elitan'],
         'model': 'aliceai-llm',
     }
     enable_server(monkeypatch)
     body = client.get('/ai/status', headers=headers()).json
     assert body['server_configured'] is True
     assert body['request_key'] is True
-    assert body['stores'] == ['chipdip']
+    assert body['stores'] == ['chipdip', 'elitan']
 
 
 def test_verify_uses_request_key_without_environment(client, monkeypatch):
@@ -148,6 +148,152 @@ def test_lookup_uses_browser_key_and_caches_repeated_groups(client, monkeypatch)
     assert second.json['cached'] is True
     assert second.json['api_calls'] == 0
     assert len(calls) == 1
+
+
+def assessment(answer):
+    return BytesIO(json.dumps({'output': [{'type': 'message', 'content': [
+        {'type': 'output_text', 'text': answer if isinstance(answer, str) else json.dumps(answer)}
+    ]}]}).encode())
+
+
+def test_elitan_search_and_excel(client, monkeypatch):
+    def respond(req, timeout):
+        body = json.loads(req.data)
+        assert json.loads(body['input'])['site'] == 'elitan.ru'
+        assert 'tools' not in body and 'tool_choice' not in body
+        if 'candidates' in json.loads(body['input']):
+            return assessment({'id': None, 'reason': 'Недостаточно данных'})
+        items = [
+            {'title': 'SMRES/0805-4K7-F'},
+            {'title': 'SMRES/0603-4K7-*', 'url': URL, 'match': 'exact', 'info': '0603'},
+            {'title': 'SMRES/0603-4K7-*'},
+            {'title': 'https://example.org'},
+        ]
+        return BytesIO(json.dumps({'output': [{'type': 'message', 'content': [
+            {'type': 'output_text', 'text': json.dumps({'offers': items})}
+        ]}]}).encode())
+
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    def catalog(term, timeout):
+        assert term == 'SMRES/0603-4K7-*'
+        return [
+            {'Ntovara': '457365', 'partname': 'SMRES/0603-4K75-F@NONAME'},
+            {'Ntovara': '410022?bad', 'partname': 'SMRES/0603-4K7-F'},
+            {'Ntovara': '410022', 'partname': 'SMRES/0603-4K7-<u>F</u>@NONAME'},
+            {'Ntovara': 410022, 'partname': 'SMRES/0603-4K7-F'},
+        ]
+
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', catalog)
+    part = dict(store='elitan', name='4.7 кОм 0603', query='4.7 кОм 0603')
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert result['recommended'] is None and result['store'] == 'elitan'
+    assert result['api_calls'] == 2 and not result.get('suggested')
+    assert result['reason'] == 'Недостаточно данных'
+    offer, = result['offers']
+    search = 'https://www.elitan.ru/price/index.php?find=SMRES%2F0603-4K7-*&delay=-1&mfg=all&seenform=y'
+    link = 'https://www.elitan.ru/price/item410022'
+    assert offer['title'] == 'SMRES/0603-4K7-F@NONAME'
+    assert offer['url'] == link and offer['verified'] is False
+    assert offer['match'] == 'unknown' and offer['info'] == '0603'
+    assert client.post('/ai/lookup', headers=headers(), json=part).json['cached']
+    data = make_json('4.7 кОм 0603;1')
+    data.update(excel_columns=['store_elitan', 'store_chipdip'],
+                store_urls={'elitan': [link], 'chipdip': [URL]})
+    ws = load_workbook(BytesIO(client.post('/download_excel', json=data).data)).active
+    assert ws['D2'].hyperlink.target == link
+    assert ws['E2'].hyperlink.target == URL
+    for invalid in (search, URL, link + '&extra=1', link.replace('elitan.ru', 'elitan.ru.invalid')):
+        data['store_urls']['elitan'] = [invalid]
+        assert client.post('/download_excel', json=data).status_code == 400
+
+
+@pytest.mark.parametrize('name,query,term,good,bad', [
+    ('STM32H743ZIT6', '', '', 'STM32H743ZIT6<u></u>@ST', 'STM32H743ZIT6TR@ST'),
+    ('HC-49S 8 МГц', '', '', 'HC49S-8.000MHz-20pF@OEM', 'HC49SMD-8MHz@OEM'),
+    ('HC-49S 8 МГц', '', '', 'HC49S-8.0MHZ@OEM', 'HC49S-8.1MHZ@OEM'),
+    ('100uF 10% 10V Tantalum Case D', '100мкФ 10% 10В Тип D', 'SMTCAP/D-10-100.0-K-*',
+     'TAJD107K010RNJ@KYOCERA, SMTCAP/D-10-100.0-K-0R9', 'SMTCAP/C-10-100.0-K@NONAME'),
+    ('10uF 10% 16V Tantalum Case A', '10мкФ 10% 16В Тип A', 'SMTCAP/A-16-10.0-K-*',
+     'SMTCAP/A-16-10.0-K@NONAME', 'SMTCAP/A-16-10.0-M@NONAME'),
+    ('0.1uF 1% 16V X7R 0603', '0.1мкФ 1% 16В X7R 0603', 'SMCCAP/0603-16-0.1-F-X7R',
+     'SMCCAP/0603-16-0.1-F-X7R@OEM', 'SMCCAP/0603-16-0.1-K-X7R@OEM'),
+])
+def test_elitan_direct(client, monkeypatch, name, query, term, good, bad):
+    def assess(req, timeout):
+        body = json.loads(req.data)
+        candidate, = json.loads(body['input'])['candidates']
+        assert 'tools' not in body
+        return assessment({'id': candidate['id'], 'reason': 'Совпадает'})
+
+    monkeypatch.setattr(transport, 'urlopen', assess)
+    def catalog(value, timeout):
+        assert value == (term or name)
+        return [dict(Ntovara=i, partname=x.split(',')[0], partname_full=x)
+                for i, x in enumerate([bad, good], 1)]
+
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', catalog)
+    part = dict(store='elitan', name=name, query=query or name, catalog_term=term)
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert result['api_calls'] == 1
+    assert result['suggested'] == result['offers'][0]['url']
+    assert result['recommended'] is None and result['reason'] == 'Совпадает'
+    assert result['offers'][0]['verified'] is False
+    assert [o['url'] for o in result['offers']] == ['https://www.elitan.ru/price/item2']
+
+
+def test_elitan_marking_and_formatted_assessment(client, monkeypatch):
+    def respond(req, timeout):
+        candidate, = json.loads(json.loads(req.data)['input'])['candidates']
+        assert candidate['marking'] == MPN
+        return assessment('```json\n{"id":"1","reason":"Артикул совпадает"}\n```')
+
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog',
+                        lambda *args: [dict(Ntovara=17, partname=MPN + '@ST')])
+    result = client.post('/ai/lookup', headers=headers(), json=dict(PART, store='elitan')).json
+    assert result['suggested'] == 'https://www.elitan.ru/price/item17'
+    assert result['reason'] == 'Артикул совпадает'
+
+
+def test_elitan_assessment_failure_keeps_links_and_allows_retry(client, monkeypatch):
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog',
+                        lambda *args: [dict(Ntovara=1, partname=MPN)])
+    answers = iter([BytesIO(b'{}'), assessment({'id': 1})])
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: next(answers))
+    part = dict(PART, store='elitan')
+    first = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert not first.get('suggested') and first['reason']
+    assert first['assessment_failed']
+    retry = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert retry['suggested'] == first['offers'][0]['url']
+
+
+def test_elitan_relay_retry(client, monkeypatch):
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: assessment({'id': 99}))
+    attempts = []
+
+    def catalog(term, timeout):
+        attempts.append(term)
+        if len(attempts) == 1:
+            raise TimeoutError
+        return [dict(Ntovara=i, partname=f'R{i}', bignote=note)
+                for i, note in enumerate(['Реле 15VDC SPDT', 'Реле 5VDC DPDT', 'Реле 5VDC SPDT'], 1)]
+
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', catalog)
+    part = dict(store='elitan', name='Relay 5V SPDT', query='Relay 5V SPDT')
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert attempts == [part['name']] * 2
+    assert not result.get('suggested')
+    assert [o['title'] for o in result['offers']] == ['R3']
+
+
+def test_elitan_mpn_and_store_setting(client, monkeypatch):
+    from Stores.ai.registry import get
+    offers = get('elitan').offers(MPN, [{'title': MPN + '-other'}, OFFER])
+    assert [o['title'] for o in offers] == [MPN]
+    monkeypatch.setenv('AI_STORES', 'chipdip')
+    response = client.post('/ai/lookup', headers=headers(), json=dict(PART, store='elitan'))
+    assert response.status_code == 400
 
 
 def test_lookup_without_key_is_rejected(client):

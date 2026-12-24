@@ -8,6 +8,7 @@ class Provider:
     store = ''
     site = ''
     product = None
+    query_prompt = None
 
     def parse_card(self, html):
         """Return live fields, unchecked status for access challenges, or None for dead links."""

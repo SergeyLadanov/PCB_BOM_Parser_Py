@@ -256,6 +256,9 @@ def __lookup(store=None):
         return {
             'error': 'Укажите наименование и запрос длиной до 300 символов.'
         }, 400
+    catalog_term = data.get('catalog_term', '')
+    if catalog_term != '' and not __Text(catalog_term):
+        return {'error': 'Проверьте маркировку для поиска в прайсе.'}, 400
     quantity = data.get('quantity', 1)
     refresh = data.get('refresh', False)
     if type(quantity) is not int or not 1 <= quantity <= 2**53 - 1 or type(refresh) is not bool:
@@ -276,6 +279,7 @@ def __lookup(store=None):
             credentials,
             quantity=quantity,
             refresh=refresh,
+            catalog_term=catalog_term.strip(),
         )
     except AiLookupError as exc:
         return __AiError(exc)

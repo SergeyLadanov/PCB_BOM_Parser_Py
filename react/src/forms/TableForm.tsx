@@ -6,7 +6,7 @@ import { ExcelColumnKey, REQUIRED_EXCEL_COLUMN_KEYS } from '../ts/api'
 import { StorageSettings } from '../ts/StorageSettings'
 import MinimumLotSettingsForm from './MinimumLotSettingsForm'
 import { MinimumLotSettings } from '../ts/minimumLots'
-import type { RenderChipdip } from './ChipdipForm'
+import type { RenderAi } from './ChipdipForm'
 
 interface ExcelColumnOption {
   key: ExcelColumnKey
@@ -49,6 +49,7 @@ const addRequiredExcelColumns = (
 export interface TableRow {
   Id: number
   ChipdipQuery: string
+  ElitanQuery?: string
   Designator: string
   Name: string
   Type: string
@@ -133,7 +134,7 @@ export function useTableForm(): TableController {
 
 interface TableFormProps {
   form: TableController
-  renderChipdip?: RenderChipdip
+  renderAi?: RenderAi
   disabled: boolean
   OnDownloadExcelClick?: (columns: ExcelColumnKey[]) => void
   OnDeleteRows?: (status: 'green' | 'gray', updateSource: boolean) => void
@@ -146,7 +147,7 @@ interface TableFormProps {
 
 function TableForm({
   form,
-  renderChipdip,
+  renderAi,
   disabled,
   OnDownloadExcelClick,
   OnDeleteRows,
@@ -479,8 +480,8 @@ function TableForm({
                 <th scope="col">Тип</th>
                 <th scope="col">Параметры</th>
                 <th scope="col">Количество</th>
-                {renderChipdip && <th scope="col">Чип и Дип</th>}
                 <th scope="col">Ссылки</th>
+                {renderAi && <th scope="col">Поиск ИИ</th>}
                 <th scope="col" className="text-center">
                   Статус
                 </th>
@@ -504,17 +505,15 @@ function TableForm({
                         ))}
                       </td>
                       <td>{item.Quantity.toString()}</td>
-                      {renderChipdip && (
-                        <td>
-                          {renderChipdip(index, () => handleLinkClick(index))}
-                        </td>
-                      )}
                       <td>
                         <LinkArray
                           Links={item.Links}
                           HandleClick={() => handleLinkClick(index)}
                         />
                       </td>
+                      {renderAi && (
+                        <td>{renderAi(index, () => handleLinkClick(index))}</td>
+                      )}
                       <td className="text-center">
                         <button
                           className={`circle-button ${form.RowStatusArray[index]}`}

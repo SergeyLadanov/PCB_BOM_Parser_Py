@@ -49,6 +49,8 @@ function MainContainer() {
     {}
   )
 
+  const [elitanOffers, setElitanOffers] = useState<Record<number, Offer>>({})
+
   const HandleShowWarning = () => {
     if (BomParseResult.length > 0) {
       SetShowWarning(true)
@@ -187,6 +189,7 @@ function MainContainer() {
         SetLastBomRequest(data)
         setBomRevision(revision => revision + 1)
         setSelectedOffers({})
+        setElitanOffers({})
         SetBomParseResult(value)
         SetShowWarning(false)
         tableForm.Clear()
@@ -194,6 +197,7 @@ function MainContainer() {
           const Row: TableRow = {
             Id: item.source_line,
             ChipdipQuery: item.ru.trim() || item.name.trim(),
+            ElitanQuery: item.elitan?.trim(),
             Designator: item.designator,
             Links: item.ordering.map((link: ResultLink) => ({
               OrderLink: link.order_link,
@@ -242,8 +246,11 @@ function MainContainer() {
   const OnElitanButtonClick = () => {
     modalListForm.Clear()
     modalListForm.SetTitleText('Список для заказа (магазин Элитан)')
-    BomParseResult.forEach(item => {
-      modalListForm.AddModalTextRow(`${item.elitan}\t${item.count}`)
+    BomParseResult.forEach((item, index) => {
+      const selected = elitanOffers[tableForm.RowArray[index]?.Id]
+      modalListForm.AddModalTextRow(
+        `${selected?.title ?? item.elitan}\t${item.count}`
+      )
     })
     modalListForm.Show()
   }
@@ -265,6 +272,9 @@ function MainContainer() {
       final_quantities: BomParseResult.map(item => item.count),
       chipdip_urls: tableForm.RowArray.map(row => selectedOffers[row.Id]?.url),
       store_urls: {
+        elitan: tableForm.RowArray.map(
+          row => elitanOffers[row.Id]?.url ?? null
+        ),
         chipdip: tableForm.RowArray.map(
           row => selectedOffers[row.Id]?.url ?? null
         )
@@ -453,6 +463,8 @@ function MainContainer() {
         />
         <ChipdipForm
           key={bomRevision}
+          elitanSelected={elitanOffers}
+          setElitanSelected={setElitanOffers}
           selected={selectedOffers}
           setSelected={setSelectedOffers}
           parts={tableForm.RowArray.map(row => ({
@@ -460,13 +472,14 @@ function MainContainer() {
             designator: row.Designator,
             name: row.Name.trim(),
             query: row.ChipdipQuery,
+            elitanQuery: row.ElitanQuery,
             quantity: row.Quantity
           }))}
         >
-          {renderChipdip => (
+          {renderAi => (
             <TableForm
               form={tableForm}
-              renderChipdip={renderChipdip}
+              renderAi={renderAi}
               disabled={BomParseResult.length === 0}
               OnDownloadExcelClick={OnDownloadExcelClick}
               OnDeleteRows={OnDeleteRows}

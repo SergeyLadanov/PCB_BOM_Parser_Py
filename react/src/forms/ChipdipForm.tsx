@@ -3,56 +3,92 @@ import {
   advisedOffers,
   AiStatus,
   aiStatus,
-  collectCart,
-  groupParts,
+  searchQueue,
+  Store,
+  SearchJob,
   lookup,
   Lookup,
   Offer,
-  Part,
-  partNumber,
-  specLine
+  Part
 } from '../ts/chipdip'
 import { AuthStorage, subscribeAuth } from '../ts/auth'
 
 import ChipdipCell from './ChipdipCell'
 
-export type RenderChipdip = (
-  index: number,
-  onVisit: () => void
-) => React.ReactNode
+export type RenderAi = (index: number, onVisit: () => void) => React.ReactNode
 
 interface Props {
-  children: (renderChipdip?: RenderChipdip) => React.ReactNode
   parts: Part[]
   selected: Record<number, Offer>
   setSelected: (value: Record<number, Offer>) => void
 }
 
-const limit = 10
+interface SearchProps extends Props {
+  elitanSelected: Record<number, Offer>
+  setElitanSelected: Props['setSelected']
+  children: (render?: RenderAi) => React.ReactNode
+}
+
+const labels = { chipdip: 'Чип и Дип', elitan: 'Элитан' }
+const stores = Object.keys(labels) as Store[]
+const emptyResults = { chipdip: {}, elitan: {} }
+const initial = { done: 0, total: 0, failed: 0, calls: 0, cached: 0, found: 0 }
+
+function Spinner() {
+  return (
+    <span
+      aria-hidden="true"
+      className="spinner-border spinner-border-sm text-primary me-2"
+    />
+  )
+}
 
 export default function ChipdipForm({
   parts,
   selected,
   setSelected,
+  elitanSelected,
+  setElitanSelected,
   children
-}: Props) {
-  const [open, setOpen] = useState(false)
-  const auth = useMemo(() => new AuthStorage(), [])
+}: SearchProps) {
   const [status, setStatus] = useState<AiStatus | null>(null)
-  const [results, setResults] = useState<Record<number, Lookup>>({})
-  const [busy, setBusy] = useState('')
+  const [checked, setChecked] = useState({ chipdip: true, elitan: true })
+  const [visible, setVisible] = useState(false)
+  const [results, setResults] =
+    useState<Record<Store, Record<number, Lookup>>>(emptyResults)
   const [notice, setNotice] = useState('')
-  const [calls, setCalls] = useState(0)
-  const [cached, setCached] = useState(0)
+  const [stats, setStats] = useState(initial)
+  const [active, setActive] = useState<{
+    store: Store
+    ids: Set<number>
+  } | null>(null)
+  const [queued, setQueued] = useState(new Set<number>())
   const controller = useRef<AbortController>()
+  const auth = useMemo(() => new AuthStorage(), [])
+  const hasParts = parts.length > 0
+  const tableKey = JSON.stringify(parts.map(p => [p.id, p.quantity]))
   useEffect(() => {
-    if (!parts.length) return
-    aiStatus()
-      .then(setStatus)
-      .catch(() => setStatus(null))
+    if (hasParts)
+      aiStatus()
+        .then(setStatus)
+        .catch(() => setStatus(null))
+  }, [hasParts])
+
+  const stop = () => {
+    controller.current?.abort()
+    controller.current = undefined
+    setActive(null)
+    setQueued(new Set())
+    setNotice('Поиск остановлен')
+  }
+  useEffect(() => {
+    if (controller.current) stop()
+  }, [tableKey])
+  useEffect(() => {
     const unsubscribe = subscribeAuth(() => {
-      controller.current?.abort()
-      setResults({})
+      stop()
+      setResults(emptyResults)
+      setStats(initial)
       setNotice('')
     })
     return () => {
@@ -60,260 +96,285 @@ export default function ChipdipForm({
       controller.current?.abort()
     }
   }, [])
-
-  const keyConfigured = !!auth.ApiKey || !!status?.server_configured
-  const available =
-    !!status?.enabled && status.stores.includes('chipdip') && keyConfigured
+  const choices = { chipdip: selected, elitan: elitanSelected }
+  const setters = { chipdip: setSelected, elitan: setElitanSelected }
   const keyMode = auth.ApiKey
     ? 'браузера'
     : status?.server_configured
       ? 'сервера'
-      : 'не настроено'
-
-  const pending = groupParts(
-    parts.filter(p => !results[p.id] && !selected[p.id] && p.quantity > 0)
-  ).slice(0, limit)
-  const cart = collectCart(parts, selected)
-  const spec = cart?.length
-    ? cart.map(item => specLine(partNumber(item.title), item.quantity))
-    : parts.filter(p => p.quantity > 0).map(p => specLine(p.query, p.quantity))
-  const text = spec.join('\n')
-  const specRef = useRef<HTMLTextAreaElement>(null)
-  const advised = advisedOffers(parts, results, selected)
-  const advisedCount = parts.filter(
-    part => advised[part.id] && !selected[part.id]
-  ).length
-  const estimatedCalls = keyConfigured ? pending.length : 0
-
-  const search = async (groups: Part[][], refresh = false) => {
+      : null
+  const supported = (store: Store) =>
+    status?.enabled && status.stores.includes(store)
+  const enabled = stores.filter(
+    store => supported(store) && checked[store] && keyMode
+  )
+  const pending = active ? [] : searchQueue(parts, enabled, results, choices)
+  const busy = !!active
+  const search = async (queue: SearchJob[], refresh = false) => {
+    if (controller.current || !queue.length) return
     const task = new AbortController()
-    const headers = new AuthStorage().Headers()
+    const headers = auth.Headers()
     controller.current = task
-    let failed = 0
-    setBusy('Поиск в каталоге…')
+    // A row is complete once its last requested store has replied.
+    const remaining = new Map<number, SearchJob>()
+    queue.forEach(job => job.group.forEach(p => remaining.set(p.id, job)))
+    const found = new Set<number>()
+    setVisible(true)
+    setStats({ ...initial, total: remaining.size })
     setNotice('')
     try {
-      for (const [index, group] of groups.entries()) {
-        if (task.signal.aborted) break
-        setBusy('Подбор ' + (index + 1) + ' из ' + groups.length)
+      for (const job of queue) {
+        const { store, group } = job
+        const ids = new Set(group.map(p => p.id))
+        setQueued(new Set(remaining.keys()))
+        setActive({ store, ids })
         const result = await lookup(
           {
             ...group[0],
-            quantity: group.reduce((sum, part) => sum + part.quantity, 0)
+            quantity: group.reduce((n, p) => n + p.quantity, 0)
           },
           refresh,
           task.signal,
           headers,
-          'chipdip',
-          count => setCalls(value => value + count)
+          store,
+          count => {
+            if (!task.signal.aborted)
+              setStats(s => ({ ...s, calls: s.calls + count }))
+          }
         )
-        if (task.signal.aborted) break
+        if (task.signal.aborted) return
         setResults(prev => {
-          const next = { ...prev }
+          const next = { ...prev[store] }
           group.forEach(p => {
             next[p.id] = result
           })
-          return next
+          return { ...prev, [store]: next }
         })
-        if (result.answerError) failed += group.length
-        if (result.cached) {
-          setCached(value => value + 1)
-        }
+        if (result.offers.length) group.forEach(p => found.add(p.id))
+        const completed = group.filter(p => remaining.get(p.id) === job)
+        completed.forEach(p => remaining.delete(p.id))
+        const matches = completed.filter(p => found.has(p.id)).length
+        setStats(s => ({
+          ...s,
+          done: s.done + completed.length,
+          found: s.found + matches,
+          cached: s.cached + Number(!!result.cached),
+          failed: s.failed + Number(!!result.answerError)
+        }))
       }
-      if (failed && !task.signal.aborted) {
-        setNotice(
-          'Строк без ответа ИИ — ' +
-            failed +
-            '. Повторите поиск в этих строках.'
-        )
-      }
-    } catch (err) {
-      if (!task.signal.aborted) setNotice((err as Error).message)
+      setNotice('Поиск завершён')
+    } catch (error) {
+      if (!task.signal.aborted) setNotice((error as Error).message)
     } finally {
-      controller.current = undefined
-      setBusy('')
+      if (controller.current === task) {
+        controller.current = undefined
+        setActive(null)
+        setQueued(new Set())
+      }
     }
   }
 
-  const selectAdvised = () => {
-    if (!advisedCount) return
-    if (
-      !window.confirm(
-        'Выбрать рекомендации ИИ для ' +
-          advisedCount +
-          ' строк? Проверьте карточки и параметры перед корзиной.'
-      )
-    )
-      return
-    setSelected(advised)
-    setNotice('Выбраны рекомендации ИИ. Проверьте ссылки в таблице.')
-  }
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setNotice(
-        'Список скопирован. Вставьте его в поле «Список» на сайте магазина.'
-      )
-    } catch {
-      specRef.current?.select()
-      setNotice('Скопируйте выделенный список вручную.')
-    }
-  }
-
-  const showColumn =
-    (open && available) || parts.some(p => results[p.id] || selected[p.id])
-  const renderChipdip: RenderChipdip = (index, onVisit) => {
+  const renderAi: RenderAi = (index, onVisit) => {
     const part = parts[index]
+    const id = part.id
+    const current = active?.ids.has(id)
+    const missing = enabled.filter(
+      store => !results[store][id] && !choices[store][id]
+    )
+    const hasResult = stores.some(
+      store => results[store][id] || choices[store][id]
+    )
     return (
-      <ChipdipCell
-        part={part}
-        result={results[part.id]}
-        chosen={selected[part.id]}
-        busy={!!busy}
-        onVisit={onVisit}
-        onSearch={
-          available ? () => search([[part]], !!results[part.id]) : undefined
-        }
-        onSelect={offer => {
-          const next = { ...selected }
-          if (offer) next[part.id] = offer
-          else delete next[part.id]
-          setSelected(next)
-          setNotice('')
-        }}
-      />
+      <>
+        {stores.map(store => {
+          const result = results[store][id]
+          const chosen = choices[store][id]
+          if (!result && !chosen) return null
+          return (
+            <div key={store} className="mb-2">
+              <strong className="small">{labels[store]}</strong>
+              <ChipdipCell
+                store={store}
+                part={part}
+                result={result}
+                chosen={chosen}
+                busy={busy}
+                onVisit={onVisit}
+                onSearch={
+                  enabled.includes(store) && part.quantity > 0
+                    ? () => search([{ store, group: [part] }], true)
+                    : undefined
+                }
+                onSelect={offer => {
+                  const next = { ...choices[store] }
+                  if (offer) next[id] = offer
+                  else delete next[id]
+                  setters[store](next)
+                }}
+              />
+            </div>
+          )
+        })}
+        {current ? (
+          <span className="small text-nowrap">
+            <Spinner />
+            {labels[active.store]}…
+          </span>
+        ) : queued.has(id) ? (
+          <span className="small text-body-secondary text-nowrap">
+            В очереди
+          </span>
+        ) : (
+          part.quantity > 0 &&
+          (!hasResult || missing.length > 0) && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-primary"
+              disabled={busy || !missing.length}
+              title={
+                missing.map(s => labels[s]).join(', ') ||
+                'Проверьте настройки поиска ИИ'
+              }
+              onClick={() =>
+                search(searchQueue([part], missing, results, choices))
+              }
+            >
+              Найти
+            </button>
+          )
+        )}
+      </>
     )
   }
   return (
     <>
-      {parts.length > 0 && (
-        <details
-          className="border rounded p-3 my-3"
-          onToggle={event => setOpen(event.currentTarget.open)}
-        >
+      {hasParts && (
+        <details className="border rounded p-3 my-3">
           <summary className="fw-semibold">
-            Самостоятельный поиск ИИ · Чип и Дип
+            Поиск через ИИ
+            {stats.total > 0 && (
+              <span className="ms-3 small fw-normal" role="status">
+                {busy && <Spinner />}Обработано строк {stats.done} из{' '}
+                {stats.total} · с карточками {stats.found}
+                {stats.failed > 0 && ' · ошибок ответа ' + stats.failed}
+              </span>
+            )}
           </summary>
-          <div className="mt-2 small">
-            {!status
-              ? 'Статус ИИ недоступен: проверьте связь с сервером. Поисковые ссылки и экспорт Excel работают.'
-              : !status.enabled
-                ? 'ИИ-подбор отключён на сервере. Доступны поисковые ссылки и импорт спецификации.'
-                : keyConfigured
-                  ? 'ИИ сам ищет до трёх вариантов на chipdip.ru. В Yandex AI Studio передаются наименование, параметры и количество. Модель и веб-поиск могут тарифицироваться отдельно. Непроверенные варианты доступны только для ручного выбора.'
-                  : 'Введите API-ключ и каталог в меню «Войти» или задайте ключ на сервере. Без ключа доступны поисковые ссылки и импорт спецификации.'}
+          <div className="d-flex flex-wrap gap-3 my-3">
+            {stores.map(store => (
+              <label key={store}>
+                <input
+                  type="checkbox"
+                  className="form-check-input me-2"
+                  checked={!!supported(store) && checked[store]}
+                  disabled={busy || !supported(store)}
+                  onChange={e =>
+                    setChecked({ ...checked, [store]: e.target.checked })
+                  }
+                />
+                {labels[store]}
+                {!supported(store) && ' (недоступно)'}
+              </label>
+            ))}
+            <label className="ms-auto">
+              <input
+                type="checkbox"
+                className="form-check-input me-2"
+                checked={visible}
+                disabled={busy}
+                onChange={e => setVisible(e.target.checked)}
+              />
+              Отображать колонку ИИ
+            </label>
           </div>
-          {status && (
-            <div className="small text-body-secondary my-2 text-break">
-              Провайдер: Yandex AI Studio · Модель: {status.model} · Ключ:{' '}
-              {keyMode} · Запросов к модели: {calls} · из кэша: {cached}
+          <div className="small mb-2">
+            {!status
+              ? 'Статус ИИ недоступен. Проверьте связь с сервером.'
+              : !status.enabled
+                ? 'ИИ-подбор отключён на сервере.'
+                : !keyMode
+                  ? 'Введите API-ключ и каталог в меню «Войти» или задайте ключ на сервере.'
+                  : !enabled.length
+                    ? 'Выберите магазин для поиска.'
+                    : 'В Yandex AI Studio передаются наименование, параметры и количество. Для оценки позиций Элитана отдельным запросом отправляются их названия и описания. Модель и веб-поиск могут тарифицироваться отдельно. Проверьте цены и наличие по ссылкам.'}
+          </div>
+          <div className="d-flex flex-wrap gap-2 align-items-center">
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={!pending.length}
+              onClick={() => search(pending)}
+            >
+              Начать поиск
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              disabled={!busy}
+              onClick={stop}
+            >
+              Остановить поиск
+            </button>
+            <span className="small" role="status">
+              {busy ? 'Поиск · ' + labels[active.store] : notice}
+            </span>
+            {!busy && enabled.length > 0 && (
+              <span className="small text-body-secondary">
+                {pending.length
+                  ? 'Осталось запросов к магазинам: ' + pending.length
+                  : 'Нет новых позиций'}
+              </span>
+            )}
+          </div>
+          {busy && (
+            <div className="progress my-2" style={{ height: 6 }}>
+              <div
+                className="progress-bar progress-bar-striped progress-bar-animated"
+                style={{ width: (100 * stats.done) / stats.total + '%' }}
+              />
             </div>
           )}
-          <div role="status" className="my-2 text-break">
-            {busy || notice}
-          </div>
-          <fieldset disabled={!!busy}>
-            {(available || Object.keys(selected).length > 0) && (
-              <>
-                <p className="small mb-2">
-                  Выберите по одной карточке в столбце «Чип и Дип» таблицы для
-                  заказа.
-                </p>
-                <button
-                  className="btn btn-sm btn-primary"
-                  disabled={!pending.length || !available}
-                  onClick={() => search(pending)}
-                  title={
-                    estimatedCalls
-                      ? 'До ' +
-                        estimatedCalls +
-                        ' запросов к модели без повторов'
-                      : undefined
-                  }
-                >
-                  {pending.length
-                    ? 'Найти карточки (' + pending.length + ')'
-                    : 'Поиск завершён'}
-                </button>
-                {pending.length > 0 && (
-                  <span className="small text-body-secondary ms-2">
-                    {estimatedCalls
-                      ? 'До ' +
-                        estimatedCalls +
-                        ' запросов к модели без кэша и повторов'
-                      : 'Без ключа платных обращений нет'}
-                  </span>
-                )}
-                {pending.length > 0 && (
-                  <span className="small text-body-secondary ms-2">
-                    (лимит 10 групп за раз)
-                  </span>
-                )}
-                {advisedCount > 0 && (
+          {status && (
+            <div className="small text-body-secondary my-2 text-break">
+              Модель: {status.model} · Ключ: {keyMode || 'не настроен'} ·
+              Запросов к модели: {stats.calls} · Из кэша: {stats.cached}
+            </div>
+          )}
+          {!busy &&
+            stores.map(store => {
+              const advised = advisedOffers(
+                parts,
+                results[store],
+                choices[store]
+              )
+              const count = parts.filter(
+                p => advised[p.id] && !choices[store][p.id]
+              ).length
+              return (
+                count > 0 && (
                   <button
-                    className="btn btn-sm btn-outline-primary ms-2"
-                    onClick={selectAdvised}
+                    key={store}
+                    type="button"
+                    className="btn btn-sm btn-outline-primary me-2 mb-2"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          'Выбрать рекомендации ИИ для ' +
+                            count +
+                            ' строк? Проверьте карточки и параметры перед корзиной.'
+                        )
+                      )
+                        setters[store](advised)
+                    }}
                   >
-                    Выбрать совет ИИ ({advisedCount})
+                    Выбрать совет ИИ · {labels[store]} ({count})
                   </button>
-                )}
-              </>
-            )}
-            {!cart ? (
-              <div role="alert">Проверьте итоговые количества.</div>
-            ) : (
-              <>
-                {cart.length > 0 && (
-                  <>
-                    <strong>Выбрано предложений — {cart.length}</strong>
-                    {cart.map(item => (
-                      <div key={item.url}>
-                        <a href={item.url} target="_blank" rel="noreferrer">
-                          {item.title}
-                        </a>{' '}
-                        × {item.quantity}
-                      </div>
-                    ))}
-                  </>
-                )}
-                <label className="form-label mt-2 d-block">
-                  {cart.length
-                    ? 'Спецификация по выбранным карточкам'
-                    : 'Спецификация по всем строкам'}
-                  <textarea
-                    className="form-control mt-1"
-                    ref={specRef}
-                    value={text}
-                    rows={Math.min(5, spec.length || 1)}
-                    readOnly
-                  />
-                </label>
-                <button
-                  className="btn btn-sm btn-outline-primary me-2"
-                  disabled={!text}
-                  onClick={copy}
-                >
-                  Скопировать
-                </button>
-                <a
-                  href="https://www.chipdip.ru/specs/load"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Открыть импорт в магазине
-                </a>
-                <div className="small text-body-secondary">
-                  Вставьте список в форму и нажмите «Импорт». Магазин заново
-                  подберёт предложения по названиям. Проверьте их перед
-                  переносом в корзину.
-                </div>
-              </>
-            )}
-          </fieldset>
+                )
+              )
+            })}
         </details>
       )}
-      {children(showColumn ? renderChipdip : undefined)}
+      {children(visible ? renderAi : undefined)}
     </>
   )
 }

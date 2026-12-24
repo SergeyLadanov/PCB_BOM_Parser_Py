@@ -82,7 +82,8 @@ def _lookup(store, name, query, credentials, quantity, refresh):
         cached['cached'] = True
         return cached
 
-    items, citations = model.search(provider, name, query, quantity, credentials)
+    search_name = parameters.search_name(name, query)
+    items, citations = model.search(provider, search_name, query, quantity, credentials)
     expected = parameters.parameters(query)
     candidates = provider.offers(name, items)
     deadline = time.monotonic() + min(config.timeout(), 10)

@@ -7,7 +7,7 @@ import pytest
 from openpyxl import load_workbook
 
 from Stores.ai import credentials, service, transport
-from tests.test_bom_processing import make_json
+from tests.test_bom_processing import make_form, make_json
 from tests.test_chipdip import MPN, URL, response as web_response
 from web_controller import app
 
@@ -357,6 +357,43 @@ def test_card_http_failures_do_not_forward_keys_or_follow_redirects(monkeypatch,
     if code in (403, 429):
         assert cards.fetch(provider, URL, 1) is None
     assert calls == [URL]
+
+
+@pytest.mark.parametrize('option,conflict', [
+    ('res_filter[skip_power]', '0.125 W'),
+    ('res_filter[skip_tol]', '5%'),
+    ('cap_filter[skip_tol]', '5%'),
+    ('cap_filter[skip_voltage]', '25 V'),
+    ('cap_filter[skip_dielectric]', 'X5R'),
+])
+def test_ai_uses_corrected_bom_parameters(client, monkeypatch, option, conflict):
+    resistor = option.startswith('res_filter')
+    name = '10 кОм 0.063W 1% 0603' if resistor else '0.1 мкФ 16V 10% X7R 0603'
+    value = '10 кОм' if resistor else '100 nF'
+    offer = dict(OFFER, title=f'{value} 0603 {conflict}')
+    sent = []
+
+    def respond(request, **kwargs):
+        sent.append(json.loads(json.loads(request.data)['input']))
+        return web_response([offer])
+
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    monkeypatch.setattr('Stores.ai.cards.fetch', lambda *args: None)
+    for skip in (False, True):
+        form = make_form(f'{name};1')
+        form[option] = str(skip).lower()
+        row = client.post('/bom_data', data=form).json[0]
+        part = {'name': row['name'], 'query': row['ru']}
+        result = client.post('/ai/lookup', headers=headers(), json=part)
+        assert result.status_code == 200
+        assert sent[-1]['name'] == sent[-1]['query'] == row['ru']
+        assert bool(result.json['offers']) == skip
+
+
+@pytest.mark.parametrize('query', ['10мОм 0603', '1мФ 1210', '10nФ 0805', '0Ом 0603'])
+def test_passive_search_omits_unfiltered_name(query):
+    from Stores.ai.parameters import search_name
+    assert search_name(query + ' 5%', query) == query
 
 
 @pytest.mark.parametrize('query,title,ok', [

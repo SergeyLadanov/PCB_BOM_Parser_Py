@@ -4,17 +4,28 @@ import re
 
 _PACKAGE = re.compile(r'\b(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)\b')
 _DIELECTRIC = re.compile(r'\b(?:X7R|X5R|X7S|Y5V|Z5U|C0G|NP0)\b', re.I)
+# BOM queries start with the nominal value. Recognize even units whose
+# magnitude we cannot safely compare (e.g. milli vs mega after case folding).
+_PASSIVE = re.compile(
+    r'^\d+(?:[.,]\d+)?\s*(?:[кkмm]?(?:Ом|Ohm|Ω)|(?:мк|[мmуuµμнnпp])?[ФF])(?!\w)',
+    re.I,
+)
 _VALUE = re.compile(
-    r'(?<![\w.,])(\d+(?:[.,]\d+)?)\s*'
-    r'(кОм|kOhm|kΩ|МОм|MOhm|MΩ|Ом|Ohm|Ω|мкФ|[uµμ]F|нФ|nF|пФ|pF|В|V|%)(?!\w)',
+    r'(?<![\w.,/])(\d+(?:[.,]\d+)?)\s*'
+    r'(кОм|kOhm|kΩ|МОм|MOhm|MΩ|Ом|Ohm|Ω|мкФ|[uµμ]F|нФ|n[ФF]|пФ|pF|Вт|W|В|V|%)(?!\w)',
     re.I,
 )
 _UNITS = {
     'ohm': ('resistance', 1), 'kohm': ('resistance', 1000),
     'mohm': ('resistance', 1000000), 'pf': ('capacitance', 1),
     'nf': ('capacitance', 1000), 'uf': ('capacitance', 1000000),
-    'v': ('voltage', 1), '%': ('tolerance', 1),
+    'v': ('voltage', 1), '%': ('tolerance', 1), 'w': ('power', 1),
 }
+
+
+def search_name(name, query):
+    # The raw BOM name can reintroduce values removed by the R/C filters.
+    return query if _PASSIVE.match(query) else name
 
 
 def parameters(text):
@@ -27,7 +38,7 @@ def parameters(text):
         # Lowercase m is milli, uppercase M is mega. Do not guess ambiguous units.
         if unit.startswith(('m', 'м')) and unit.lower() != 'мкф':
             continue
-        unit = (unit.casefold().replace('ом', 'ohm').replace('ω', 'ohm')
+        unit = (unit.casefold().replace('вт', 'w').replace('ом', 'ohm').replace('ω', 'ohm')
                 .replace('мк', 'u').replace('μ', 'u')
                 .translate(str.maketrans('кмнпфв', 'kmnpfv')))
         if unit in _UNITS:

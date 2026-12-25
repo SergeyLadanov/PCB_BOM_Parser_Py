@@ -15,13 +15,21 @@ _opener = build_opener(NoRedirect)
 _MAX_SIZE = 2_000_000
 _blocked_until = {}
 
+# Some stores answer 404 to urllib's default user agent (e.g. DKO Electronshik).
+HEADERS = {
+    'Accept': 'text/html',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+                  'AppleWebKit/537.36 (KHTML, like Gecko) '
+                  'Chrome/126.0 Safari/537.36',
+}
+
 
 def fetch(provider, url, timeout):
     """None means not verified, empty bytes means a dead product link."""
     if not provider.validate_url(url) or _blocked_until.get(provider.site, 0) > time.monotonic():
         return None
     try:
-        request = Request(url, headers={'Accept': 'text/html'})
+        request = Request(url, headers=HEADERS)
         with _opener.open(request, timeout=timeout) as response:
             if response.status != 200 or response.headers.get_content_type() != 'text/html':
                 return None

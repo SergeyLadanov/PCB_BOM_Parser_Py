@@ -3,8 +3,11 @@ import {
   advisedOffers,
   AiStatus,
   aiStatus,
+  emptyStoreMap,
   searchQueue,
   runSearchQueue,
+  STORE_LABELS,
+  STORES,
   Store,
   SearchJob,
   lookup,
@@ -20,19 +23,21 @@ export type RenderAi = (index: number, onVisit: () => void) => React.ReactNode
 
 interface Props {
   parts: Part[]
-  selected: Record<number, Offer>
-  setSelected: (value: Record<number, Offer>) => void
+  selections: Record<Store, Record<number, Offer>>
+  setSelection: (store: Store, value: Record<number, Offer>) => void
 }
 
 interface SearchProps extends Props {
-  elitanSelected: Record<number, Offer>
-  setElitanSelected: Props['setSelected']
   children: (render?: RenderAi) => React.ReactNode
 }
 
-const labels = { chipdip: 'Чип и Дип', elitan: 'Элитан' }
-const stores = Object.keys(labels) as Store[]
-const emptyResults = { chipdip: {}, elitan: {} }
+const stores = STORES
+const labels = STORE_LABELS
+const emptyResults = emptyStoreMap<Record<number, Lookup>>(() => ({}))
+const initialChecked = STORES.reduce(
+  (state, store) => ({ ...state, [store]: true }),
+  {} as Record<Store, boolean>
+)
 const initial = { done: 0, total: 0, failed: 0, calls: 0, cached: 0, found: 0 }
 
 function Spinner() {
@@ -46,14 +51,12 @@ function Spinner() {
 
 export default function ChipdipForm({
   parts,
-  selected,
-  setSelected,
-  elitanSelected,
-  setElitanSelected,
+  selections,
+  setSelection,
   children
 }: SearchProps) {
   const [status, setStatus] = useState<AiStatus | null>(null)
-  const [checked, setChecked] = useState({ chipdip: true, elitan: true })
+  const [checked, setChecked] = useState<Record<Store, boolean>>(initialChecked)
   const [visible, setVisible] = useState(false)
   const [results, setResults] =
     useState<Record<Store, Record<number, Lookup>>>(emptyResults)
@@ -94,8 +97,14 @@ export default function ChipdipForm({
       controller.current?.abort()
     }
   }, [])
-  const choices = { chipdip: selected, elitan: elitanSelected }
-  const setters = { chipdip: setSelected, elitan: setElitanSelected }
+  const choices = selections
+  const setters = stores.reduce(
+    (map, store) => ({
+      ...map,
+      [store]: (value: Record<number, Offer>) => setSelection(store, value)
+    }),
+    {} as Record<Store, (value: Record<number, Offer>) => void>
+  )
   const keyMode = auth.ApiKey
     ? 'браузера'
     : status?.server_configured

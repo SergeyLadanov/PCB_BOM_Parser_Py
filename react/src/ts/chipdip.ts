@@ -2,6 +2,43 @@ export const AI_STATUS_URL = './ai/status'
 export const AI_VERIFY_URL = './ai/verify'
 export const AI_LOOKUP_URL = './ai/lookup'
 
+export const STORES = [
+  'chipdip',
+  'elitan',
+  'platan',
+  'promelec',
+  'dko_electronshik'
+] as const
+
+export type Store = (typeof STORES)[number]
+
+export const STORE_LABELS: Record<Store, string> = {
+  chipdip: 'Чип и Дип',
+  elitan: 'Элитан',
+  platan: 'Платан',
+  promelec: 'Промэлектроника',
+  dko_electronshik: 'Электронщик'
+}
+
+const STORE_SEARCH_URLS: Record<Store, string> = {
+  chipdip: 'https://www.chipdip.ru/search?searchtext=',
+  elitan: 'https://www.elitan.ru/price/index.php?find=',
+  platan: 'https://www.platan.ru/cgi-bin/qwery_i.pl?code=',
+  promelec: 'https://www.promelec.ru/search/?query=',
+  dko_electronshik: 'https://www.electronshik.ru/search?query='
+}
+
+export function storeSearchUrl(store: Store, title: string) {
+  return STORE_SEARCH_URLS[store] + encodeURIComponent(title)
+}
+
+export function emptyStoreMap<T>(create: () => T): Record<Store, T> {
+  return STORES.reduce(
+    (map, store) => ({ ...map, [store]: create() }),
+    {} as Record<Store, T>
+  )
+}
+
 export interface Offer {
   id?: number
   title: string
@@ -161,8 +198,6 @@ export async function lookup(
   }
   return data as Lookup
 }
-
-export type Store = 'chipdip' | 'elitan'
 
 export interface SearchJob {
   store: Store

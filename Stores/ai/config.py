@@ -5,7 +5,13 @@ API_KEY_ENV = 'YANDEX_API_KEY'
 FOLDER_ID_ENV = 'YANDEX_FOLDER_ID'
 DEFAULT_MODEL = 'aliceai-llm'
 DEFAULT_STORE = 'chipdip'
-DEFAULT_STORES = (DEFAULT_STORE, 'elitan')
+DEFAULT_STORES = (
+    DEFAULT_STORE,
+    'elitan',
+    'platan',
+    'promelec',
+    'dko_electronshik',
+)
 
 
 def _flag(name, default):

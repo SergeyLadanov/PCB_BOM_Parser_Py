@@ -1,5 +1,13 @@
 import React from 'react'
-import { Lookup, MATCH_LABELS, Match, Offer, Part } from '../ts/chipdip'
+import {
+  Lookup,
+  MATCH_LABELS,
+  Match,
+  Offer,
+  Part,
+  Store,
+  storeSearchUrl
+} from '../ts/chipdip'
 
 function MatchBadge({ match }: { match?: Match }) {
   if (!match) return null
@@ -10,7 +18,7 @@ function MatchBadge({ match }: { match?: Match }) {
 }
 
 interface Props {
-  store: 'chipdip' | 'elitan'
+  store: Store
   part: Part
   result?: Lookup
   chosen?: Offer
@@ -120,10 +128,7 @@ export default function ChipdipCell({
           {result.manual_titles.map((title, index) => (
             <div key={index}>
               <a
-                href={
-                  'https://www.chipdip.ru/search?searchtext=' +
-                  encodeURIComponent(title)
-                }
+                href={storeSearchUrl(store, title)}
                 target="_blank"
                 rel="noreferrer"
                 onClick={onVisit}

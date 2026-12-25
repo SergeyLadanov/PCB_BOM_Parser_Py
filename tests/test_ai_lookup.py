@@ -86,14 +86,20 @@ def test_status_reports_request_key_and_server_configuration(client, monkeypatch
         'enabled': True,
         'server_configured': False,
         'request_key': False,
-        'stores': ['chipdip', 'elitan'],
+        'stores': ['chipdip', 'elitan', 'platan', 'promelec', 'dko_electronshik'],
         'model': 'aliceai-llm',
     }
     enable_server(monkeypatch)
     body = client.get('/ai/status', headers=headers()).json
     assert body['server_configured'] is True
     assert body['request_key'] is True
-    assert body['stores'] == ['chipdip', 'elitan']
+    assert body['stores'] == [
+        'chipdip',
+        'elitan',
+        'platan',
+        'promelec',
+        'dko_electronshik',
+    ]
 
 
 def test_verify_uses_request_key_without_environment(client, monkeypatch):

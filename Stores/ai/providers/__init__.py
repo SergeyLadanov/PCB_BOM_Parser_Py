@@ -1,1 +1,1 @@
-from .chipdip import provider as chipdip
+"""Store adapters for AI lookup."""

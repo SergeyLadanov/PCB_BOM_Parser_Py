@@ -2,12 +2,18 @@
 from . import config
 from .errors import LookupError
 from .providers.chipdip import provider as chipdip
+from .providers.dko import provider as dko
 from .providers.elitan import provider as elitan
+from .providers.platan import provider as platan
+from .providers.promelec import provider as promelec
 
 
 PROVIDERS = {
     chipdip.store: chipdip,
+    dko.store: dko,
     elitan.store: elitan,
+    platan.store: platan,
+    promelec.store: promelec,
 }
 
 

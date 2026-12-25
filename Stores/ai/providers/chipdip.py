@@ -1,9 +1,7 @@
 """Chip i Dip adapter."""
 import re
 
-from bs4 import BeautifulSoup
-
-from .base import Provider
+from .base import Provider, is_challenge, parse_html
 
 
 class ChipdipProvider(Provider):
@@ -12,16 +10,8 @@ class ChipdipProvider(Provider):
     product = re.compile(r'https://(?:www\.)?chipdip\.ru/(product0?/[\w+-][\w+.-]*)/*')
 
     def parse_card(self, html):
-        if isinstance(html, bytes):
-            try:
-                html = html.decode('utf-8')
-            except UnicodeDecodeError:
-                html = html.decode('cp1251', errors='replace')
-        soup = BeautifulSoup(html, 'html.parser')
-        if soup.select_one('form[action*="captcha"], #captcha') or (
-            soup.title and re.search(r'доступ ограничен|access denied|проверка браузера',
-                                     soup.title.get_text(), re.I)
-        ):
+        soup = parse_html(html)
+        if is_challenge(soup):
             return {'status': 'unchecked'}
         heading = soup.select_one('#content_main h1, h1[itemprop="name"]')
         ordering = soup.select_one('#ordering')

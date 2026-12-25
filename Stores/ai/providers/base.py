@@ -1,6 +1,70 @@
 """Common provider checks for store offer lookup."""
 import re
 
+from bs4 import BeautifulSoup
+
+
+CHALLENGE = re.compile(
+    r'доступ ограничен|access denied|проверка браузера|captcha|robot check', re.I
+)
+
+
+def parse_html(html):
+    """Decode a store page with its usual encodings and return a DOM."""
+    if isinstance(html, bytes):
+        try:
+            html = html.decode('utf-8')
+        except UnicodeDecodeError:
+            html = html.decode('cp1251', errors='replace')
+    return BeautifulSoup(html, 'html.parser')
+
+
+def is_challenge(doc):
+    if doc.select_one('form[action*="captcha"], #captcha'):
+        return True
+    title = doc.title.get_text(' ', strip=True) if doc.title else ''
+    return bool(CHALLENGE.search(title))
+
+
+def text_of(tag, limit=250):
+    if tag is None:
+        return ''
+    return ' '.join(tag.get_text(' ', strip=True).split())[:limit]
+
+
+def number_of(tag):
+    """Return the first integer in a tag, its data-amount or its value."""
+    if tag is None:
+        return None
+    raw = (
+        tag.get('data-amount') or tag.get('value')
+        or tag.get_text(' ', strip=True)
+    )
+    digits = re.sub(r'\D', '', raw or '')
+    return int(digits) if digits and len(digits) <= 12 else None
+
+
+def price_of(tag):
+    if tag is None:
+        return None
+    raw = tag.get('content') or tag.get_text(' ', strip=True)
+    match = re.search(r'\d[\d\s.,]*', raw or '')
+    if not match:
+        return None
+    value = match[0].replace(' ', '').strip('.,')
+    # Support both "1 076,48" and "1,076.48" decimal formats.
+    if ',' in value and '.' in value:
+        if value.rfind(',') > value.rfind('.'):
+            value = value.replace('.', '').replace(',', '.')
+        else:
+            value = value.replace(',', '')
+    else:
+        value = value.replace(',', '.')
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
 
 class Provider:
     """Store adapter: URL allowlist, MPN matching and offer normalisation."""

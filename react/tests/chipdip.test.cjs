@@ -32,6 +32,32 @@ test('one query per unique part', () => {
   assert.equal(api.groupParts(parts).length, 1)
 })
 
+test('all supported stores have labels, search links and empty maps', () => {
+  assert.deepEqual(api.STORES, [
+    'chipdip',
+    'elitan',
+    'platan',
+    'promelec',
+    'dko_electronshik'
+  ])
+  assert.equal(
+    api.storeSearchUrl('platan', 'R 1'),
+    'https://www.platan.ru/cgi-bin/qwery_i.pl?code=R%201'
+  )
+  assert.equal(
+    api.storeSearchUrl('promelec', 'R 1'),
+    'https://www.promelec.ru/search/?query=R%201'
+  )
+  assert.equal(
+    api.storeSearchUrl('dko_electronshik', 'R 1'),
+    'https://www.electronshik.ru/search?query=R%201'
+  )
+  const map = api.emptyStoreMap(() => ({}))
+  assert.deepEqual(Object.keys(map), api.STORES)
+  map.chipdip.kept = true
+  assert.equal(map.elitan.kept, undefined)
+})
+
 function parallelQueue() {
   const rows = Array.from({ length: 7 }, (_, id) => ({
     ...parts[0],

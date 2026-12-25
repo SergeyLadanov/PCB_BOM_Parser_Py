@@ -12,7 +12,7 @@
             "env": {
                 "FLASK_APP": "web_controller.py",
                 "FLASK_DEBUG": "1",
-                "AI_STORES": "chipdip,elitan"
+                "AI_STORES": "chipdip,elitan,platan,promelec,dko_electronshik"
             },
             "args": [
                 "run",
@@ -38,7 +38,7 @@
             "env": {
                 "FLASK_APP": "web_controller.py",
                 "FLASK_DEBUG": "1",
-                "AI_STORES": "chipdip,elitan"
+                "AI_STORES": "chipdip,elitan,platan,promelec,dko_electronshik"
             },
             "args": [
                 "run",

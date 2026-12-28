@@ -4,7 +4,7 @@ import $ from 'jquery'
 import ModalForm, { useModalForm } from '../forms/ModalForm'
 import TableForm, { useTableForm, TableRow } from '../forms/TableForm'
 import ChipdipForm from '../forms/ChipdipForm'
-import { emptyStoreMap, Offer, STORES, Store } from '../ts/chipdip'
+import { emptyStoreMap, Offer, Store } from '../ts/chipdip'
 import { PostingError, usePosting } from '../hooks/usePosting'
 import BomVariationsForm from '../forms/BomVariationsForm'
 import LoadingIndicator from '../components/LoadingIndicator'
@@ -15,7 +15,8 @@ import {
   ResultLink,
   ApiUrls,
   ManufacturersList,
-  ExcelColumnKey
+  ExcelColumnKey,
+  ExcelStoreUrls
 } from '../ts/api'
 import ManufacturerSettingsForm, {
   useManufacturerSettingsForm
@@ -271,20 +272,13 @@ function MainContainer() {
     modalListForm.Show()
   }
 
-  const OnDownloadExcelClick = (excelColumns: ExcelColumnKey[]) => {
-    const storeUrls = STORES.reduce(
-      (urls, store) => ({
-        ...urls,
-        [store]: tableForm.RowArray.map(
-          row => storeOffers[store][row.Id]?.url ?? null
-        )
-      }),
-      {} as Record<Store, (string | null)[]>
-    )
+  const OnDownloadExcelClick = (
+    excelColumns: ExcelColumnKey[],
+    storeUrls: ExcelStoreUrls
+  ) => {
     const data = {
       ...LastBomRequest,
       final_quantities: BomParseResult.map(item => item.count),
-      chipdip_urls: storeUrls.chipdip,
       store_urls: storeUrls,
       excel_columns: excelColumns
     }
@@ -486,6 +480,7 @@ function MainContainer() {
           {renderAi => (
             <TableForm
               form={tableForm}
+              selections={storeOffers}
               renderAi={renderAi}
               disabled={BomParseResult.length === 0}
               OnDownloadExcelClick={OnDownloadExcelClick}

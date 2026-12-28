@@ -1,5 +1,6 @@
 import React from 'react'
 import {
+  advisedOffers,
   hasConfirmedStock,
   Lookup,
   lookupError,
@@ -8,6 +9,7 @@ import {
   Offer,
   Part,
   Store,
+  STORE_LABELS,
   storeSearchUrl
 } from '../ts/chipdip'
 
@@ -15,6 +17,61 @@ interface StoreResult {
   store: Store
   result?: Lookup
   chosen?: Offer
+}
+
+export function BulkSelection({
+  store,
+  parts,
+  results,
+  selected,
+  onSelect
+}: {
+  store: Store
+  parts: Part[]
+  results: Record<number, Lookup>
+  selected: Record<number, Offer>
+  onSelect: (value: Record<number, Offer>) => void
+}) {
+  const name = STORE_LABELS[store]
+  const renderButton = (mode: 'exact' | 'suggested') => {
+    const advised = advisedOffers(parts, results, selected, mode)
+    const count = parts.filter(p => advised[p.id] && !selected[p.id]).length
+    if (!count) return null
+    const exact = mode === 'exact'
+    const label = exact
+      ? 'Отметить точные совпадения'
+      : 'Отметить рекомендации ИИ'
+    const message = exact
+      ? 'Наличие подтверждено. Проверьте параметры перед заказом.'
+      : 'Параметры или наличие могут быть не подтверждены. Проверьте выбранные карточки перед заказом.'
+    return (
+      <button
+        type="button"
+        className={`btn btn-sm ${exact ? 'btn-outline-primary' : 'btn-outline-secondary'}`}
+        title={message}
+        onClick={() => {
+          if (window.confirm(`${name} · ${label} (${count})?\n${message}`))
+            onSelect(advised)
+        }}
+      >
+        {label} ({count})
+      </button>
+    )
+  }
+  const exact = renderButton('exact')
+  const suggested = renderButton('suggested')
+  if (!exact && !suggested) return null
+  return (
+    <div
+      className="d-flex flex-wrap align-items-center gap-2 mt-2"
+      role="group"
+      aria-label={name}
+    >
+      <span className="small fw-semibold">{name}</span>
+      {exact}
+      {suggested}
+    </div>
+  )
 }
 
 export function AiSummary({
@@ -36,13 +93,20 @@ export function AiSummary({
   const unconfirmed = entries.some(({ result, chosen }) => {
     if (!chosen) return false
     const current = result?.offers.find(offer => offer.url === chosen.url)
-    return !hasConfirmedStock(current)
+    return (
+      !hasConfirmedStock(current) ||
+      result?.suggested === chosen.url ||
+      (result?.recommended === chosen.url && result.match !== 'exact')
+    )
   })
   const manual = entries.some(
     ({ result }) => result?.manual_titles?.length || result?.catalog_search
   )
   const exact = entries.some(
     ({ result }) => result?.recommended && result.match === 'exact'
+  )
+  const suggested = entries.some(
+    ({ result }) => result?.suggested || result?.recommended
   )
 
   return (
@@ -72,6 +136,8 @@ export function AiSummary({
         </div>
       ) : !selected && exact ? (
         <div className="mt-1 text-success-emphasis">Точное совпадение</div>
+      ) : !selected && suggested ? (
+        <div className="mt-1 text-body-secondary">Рекомендация ИИ</div>
       ) : null}
     </div>
   )

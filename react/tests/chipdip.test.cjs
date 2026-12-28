@@ -467,6 +467,135 @@ test('AI advice fills only rows without a manual choice', () => {
   )
 })
 
+test('bulk suggestions are separate from exact matches and preserve manual choices', () => {
+  const suggested = {
+    ...offer,
+    verified: false,
+    status: 'unchecked',
+    access_limited: true
+  }
+  const exact = { ...offer, verified: true, status: 'in_stock', available: 10 }
+  const manual = { ...offer, url: 'manual' }
+  const result = { offers: [manual, suggested], suggested: url, match: 'exact' }
+  const results = {
+    1: result,
+    3: { offers: [exact], recommended: url, match: 'exact' },
+    4: result
+  }
+  const selected = { 4: manual }
+  const buttons = choices =>
+    renderComponent('BulkSelection', {
+      store: 'chipdip',
+      parts,
+      results,
+      selected: choices
+    })
+  const html = buttons(selected)
+  assert.match(html, /Чип и Дип/)
+  assert.match(html, /Отметить точные совпадения \(1\)/)
+  assert.match(html, /Отметить рекомендации ИИ \(1\)/)
+  assert.deepEqual(api.advisedOffers(parts, results, selected), {
+    3: exact,
+    4: manual
+  })
+  const next = api.advisedOffers(parts, results, selected, 'suggested')
+  assert.doesNotMatch(buttons(next), /Отметить рекомендации ИИ/)
+  assert.deepEqual(next, { 1: suggested, 4: manual })
+  assert.deepEqual(selected, { 4: manual })
+  assert.deepEqual(api.advisedOffers(parts, results, next), {
+    1: suggested,
+    3: exact,
+    4: manual
+  })
+  const summary = chosen =>
+    renderComponent('AiSummary', {
+      entries: [{ store: 'chipdip', result, chosen }]
+    })
+  assert.match(summary(), /Рекомендация ИИ/)
+  assert.match(summary(suggested), /Проверьте выбор/)
+})
+
+test('bulk selection respects stock across exact and unchecked offers for the same URL', () => {
+  const rows = parts.slice(0, 2)
+  const exact = { ...offer, verified: true, status: 'in_stock', available: 3 }
+  const unchecked = { ...offer, verified: false, status: 'unchecked' }
+  const results = {
+    1: { offers: [unchecked], suggested: url, match: 'exact' },
+    3: { offers: [exact], recommended: url, match: 'exact' }
+  }
+  for (const [first, second] of [
+    ['exact', 'suggested'],
+    ['suggested', 'exact']
+  ]) {
+    const selected = api.advisedOffers(rows, results, {}, first)
+    assert.deepEqual(
+      selected,
+      first === 'exact' ? { 3: exact } : { 1: unchecked }
+    )
+    assert.deepEqual(
+      api.advisedOffers(rows, results, selected, second),
+      selected
+    )
+  }
+
+  // A refreshed quote supersedes the terms stored with the manual choice.
+  const manual = { 3: exact }
+  results[3].offers = [{ ...exact, available: 4 }]
+  assert.deepEqual(api.advisedOffers(rows, results, manual, 'suggested'), {
+    ...manual,
+    1: unchecked
+  })
+  results[3].offers = [{ ...exact, available: 4, min_lot: 3, step: 2 }]
+  assert.deepEqual(
+    api.advisedOffers(rows, results, manual, 'suggested'),
+    manual
+  )
+})
+
+test('bulk suggestions carry stock limits forward within one selection', () => {
+  const limited = { ...offer, aggregate: true, available: 3 }
+  const results = {
+    1: { offers: [limited], suggested: url },
+    3: { offers: [offer], suggested: url }
+  }
+  assert.deepEqual(api.advisedOffers(parts, results, {}, 'suggested'), {
+    1: limited
+  })
+})
+
+test('bulk suggestions require explicit advice, a current result and no known shortage', () => {
+  const result = { offers: [offer], suggested: url, match: 'unknown' }
+  const choose = (fields, rows = parts) =>
+    api.advisedOffers(rows, { 1: { ...result, ...fields } }, {}, 'suggested')
+  assert.deepEqual(choose({}), { 1: offer })
+  assert.deepEqual(choose({ suggested: null, recommended: url }), { 1: offer })
+  assert.deepEqual(choose({}, [{ ...parts[0], quantity: 0 }]), {})
+  for (const fields of [
+    { suggested: null },
+    { suggested: 'missing' },
+    { stale: true },
+    { assessment_failed: true },
+    { web_search_failed: true },
+    { answerError: 'invalid' },
+    { offers: [{ ...offer, status: 'short' }] },
+    { offers: [{ ...offer, status: 'order' }] },
+    { offers: [{ ...offer, available: 4, min_lot: 5 }] }
+  ])
+    assert.deepEqual(choose(fields), {})
+  const limited = {
+    ...offer,
+    aggregate: true,
+    available: 4,
+    min_lot: 2,
+    step: 3
+  }
+  const results = { 1: { ...result, offers: [limited] } }
+  assert.deepEqual(
+    api.advisedOffers(parts, results, { 3: offer }, 'suggested'),
+    { 3: offer }
+  )
+})
+
 test('lookup sends store, headers and reports limit errors', async () => {
   const calls = []
   global.fetch = async (requestUrl, init) => {

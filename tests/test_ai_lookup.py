@@ -406,6 +406,74 @@ def test_model_name_is_configurable_and_cache_can_be_disabled(client, monkeypatc
     assert service.usage() == 2
 
 
+@pytest.mark.parametrize('checked', [False, True])
+def test_excel_preserves_enabled_ai_headers_without_autoselecting_cards(client, checked):
+    stores = ['elitan', 'chipdip', 'platan', 'promelec', 'dko_electronshik']
+    ai_columns = [f'ai_{store}' for store in stores]
+    data = make_json('DD1,DD2;STM32H743ZIT6;2\nZQ1;HC-49S 8 МГц;1')
+    elitan = 'https://www.elitan.ru/price/item410022'
+    data.update(
+        excel_columns=['designator', 'component_type', 'parameters',
+                       *[f'store_{store}' for store in stores], *ai_columns],
+        store_urls={'elitan': [elitan, None]} if checked else {},
+    )
+    response = client.post('/download_excel', json=data)
+    assert response.status_code == 200
+    ws = load_workbook(BytesIO(response.data)).active
+    assert [cell.value for cell in ws[1][6:]] == stores + ai_columns
+    assert [cell.value for cell in ws[2][6:11]] == ['ссылка'] * 5
+    if checked:
+        assert ws['L2'].value == 'ai_elitan'
+        assert ws['L2'].hyperlink.target == elitan
+    for cell in ws[2][12 if checked else 11:] + ws[3][11:]:
+        assert cell.value is None and cell.hyperlink is None
+
+
+def test_excel_separates_checked_cards_from_search_links(client):
+    elitan = 'https://www.elitan.ru/price/item410022'
+    data = make_json(MPN + ';1\nRA-08H;2')
+    data.update(
+        excel_columns=['store_chipdip', 'ai_chipdip', 'ai_elitan', 'ai_promelec'],
+        store_urls={
+            'chipdip': [URL, None],
+            'elitan': [None, elitan],
+            'promelec': [None, None],
+            'platan': ['https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410', None],
+        },
+    )
+    result = client.post('/download_excel', json=data)
+    assert result.status_code == 200
+    ws = load_workbook(BytesIO(result.data)).active
+    assert [cell.value for cell in ws[1][3:]] == [
+        'chipdip', 'ai_elitan', 'ai_chipdip', 'ai_promelec',
+    ]
+    for row in (2, 3):
+        assert ws[f'D{row}'].value == 'ссылка'
+        assert ws[f'D{row}'].hyperlink.target.startswith('https://www.chipdip.ru/search?')
+    assert ws['F2'].value == 'ai_chipdip' and ws['F2'].hyperlink.target == URL
+    assert ws['E3'].value == 'ai_elitan' and ws['E3'].hyperlink.target == elitan
+    for cell in (ws['E2'], ws['F3'], ws['G2'], ws['G3']):
+        assert cell.value is None and cell.hyperlink is None
+
+
+@pytest.mark.parametrize('legacy', [True, False])
+def test_excel_without_column_list_keeps_original_store_links(client, legacy):
+    data = make_json(MPN + ';1\nRA-08H;2')
+    urls = [URL, None]
+    if legacy:
+        data['chipdip_urls'] = urls
+    else:
+        data['store_urls'] = {'chipdip': urls}
+    response = client.post('/download_excel', json=data)
+    assert response.status_code == 200
+    ws = load_workbook(BytesIO(response.data)).active
+    assert [cell.value for cell in ws[1][10:]] == [
+        'elitan', 'chipdip', 'platan', 'promelec', 'dko_electronshik',
+    ]
+    assert ws['L2'].hyperlink.target == URL
+    assert ws['L3'].hyperlink.target.startswith('https://www.chipdip.ru/search?')
+
+
 def test_excel_accepts_store_urls_and_rejects_unknown_stores(client):
     data = make_json(MPN + ';1\nRA-08H;2')
     data.update(excel_columns=['store_chipdip'], store_urls={'chipdip': [URL, None]})

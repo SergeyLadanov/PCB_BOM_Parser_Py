@@ -171,31 +171,56 @@ export function hasConfirmedStock(offer?: Offer) {
   )
 }
 
-/**
- * Возвращает выбор с добавленными рекомендациями ИИ для всех строк,
- * где пользователь ещё ничего не выбрал.
- */
+// Round stock down to the largest purchasable lot before combining quotes.
+function orderLimit(offer: Offer) {
+  const available = offer.available ?? Number.MAX_SAFE_INTEGER
+  const min = offer.min_lot ?? 1
+  const step = offer.step ?? 1
+  if (available < min || step <= 0) return 0
+  return min + Math.floor((available - min) / step) * step
+}
+
+// Only use an explicit AI pick. Other search hits require manual review.
 export function advisedOffers(
   parts: Part[],
   results: Record<number, Lookup>,
-  selected: Record<number, Offer>
+  selected: Record<number, Offer>,
+  mode: 'exact' | 'suggested' = 'exact'
 ): Record<number, Offer> {
   const next = { ...selected }
+  const totals = new Map<string, { quantity: number; limit: number }>()
+  const combined = (offer: Offer, quantity: number) => {
+    const previous = totals.get(offer.url)
+    return {
+      quantity: (previous?.quantity ?? 0) + quantity,
+      limit: Math.min(previous?.limit ?? Infinity, orderLimit(offer))
+    }
+  }
+  for (const { id, quantity } of parts) {
+    const chosen = selected[id]
+    if (!chosen) continue
+    const current = results[id]?.offers.find(item => item.url === chosen.url)
+    totals.set(chosen.url, combined(current ?? chosen, quantity))
+  }
   for (const part of parts) {
     if (part.quantity <= 0 || next[part.id]) continue
     const result = results[part.id]
-    if (!result?.recommended || result.match !== 'exact') continue
-    const offer = result.offers.find(item => item.url === result.recommended)
-    if (!hasConfirmedStock(offer)) continue
-    const total = parts.reduce(
-      (sum, row) => sum + (next[row.id]?.url === offer.url ? row.quantity : 0),
-      part.quantity
-    )
-    const min = offer.min_lot ?? 1
-    const step = offer.step ?? 1
-    const required = min + Math.max(0, Math.ceil((total - min) / step)) * step
-    if (Number.isSafeInteger(required) && required <= offer.available)
-      next[part.id] = offer
+    if (!result || result.stale || lookupError(result)) continue
+    const url = result.recommended ?? result.suggested
+    if (!url) continue
+    const offer = result.offers.find(item => item.url === url)
+    if (!offer || offer.status === 'short' || offer.status === 'order') continue
+    const exact =
+      result.recommended === url &&
+      result.match === 'exact' &&
+      hasConfirmedStock(offer)
+    if (exact !== (mode === 'exact')) continue
+
+    const total = combined(offer, part.quantity)
+    if (!Number.isSafeInteger(total.quantity) || total.quantity > total.limit)
+      continue
+    next[part.id] = offer
+    totals.set(url, total)
   }
   return next
 }

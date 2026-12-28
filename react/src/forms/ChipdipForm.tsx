@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  advisedOffers,
   AiStatus,
   aiStatus,
   emptyStoreMap,
@@ -21,7 +20,7 @@ import {
 import { AuthStorage, subscribeAuth } from '../ts/auth'
 import { StorageSettings } from '../ts/StorageSettings'
 
-import ChipdipCell, { AiSummary } from './ChipdipCell'
+import ChipdipCell, { AiSummary, BulkSelection } from './ChipdipCell'
 
 export type RenderAi = (
   index: number,
@@ -433,37 +432,16 @@ export default function ChipdipForm({
             </div>
           )}
           {!busy &&
-            stores.map(store => {
-              const advised = advisedOffers(
-                parts,
-                results[store],
-                choices[store]
-              )
-              const count = parts.filter(
-                p => advised[p.id] && !choices[store][p.id]
-              ).length
-              return (
-                count > 0 && (
-                  <button
-                    key={store}
-                    type="button"
-                    className="btn btn-sm btn-outline-primary me-2 mb-2"
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          'Выбрать рекомендации ИИ для ' +
-                            count +
-                            ' строк? Проверьте карточки и параметры перед корзиной.'
-                        )
-                      )
-                        setters[store](advised)
-                    }}
-                  >
-                    Выбрать совет ИИ · {labels[store]} ({count})
-                  </button>
-                )
-              )
-            })}
+            stores.map(store => (
+              <BulkSelection
+                key={store}
+                store={store}
+                parts={parts}
+                results={results[store]}
+                selected={choices[store]}
+                onSelect={setters[store]}
+              />
+            ))}
         </details>
       )}
       {children(visible ? renderAi : undefined)}

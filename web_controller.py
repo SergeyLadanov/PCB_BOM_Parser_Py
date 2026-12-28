@@ -32,6 +32,7 @@ path = os.path.realpath(os.path.dirname(sys.argv[0]))
 app = Flask(__name__)
 
 
+EXCEL_STORES = ('elitan', 'chipdip', 'platan', 'promelec', 'dko_electronshik')
 EXCEL_COLUMNS = (
     {"key": "number", "title": "#", "width": 7, "required": True},
     {"key": "designator", "title": "Поз. обознач.", "width": 20},
@@ -57,36 +58,32 @@ EXCEL_COLUMNS = (
         "width": 12,
         "required": True,
     },
-    {"key": "store_elitan", "title": "elitan", "width": 15, "link": True},
-    {
-        "key": "store_chipdip",
-        "title": "chipdip",
-        "width": 15,
-        "link": True,
-    },
-    {"key": "store_platan", "title": "platan", "width": 15, "link": True},
-    {
-        "key": "store_promelec",
-        "title": "promelec",
-        "width": 15,
-        "link": True,
-    },
-    {
-        "key": "store_dko_electronshik",
-        "title": "dko_electronshik",
-        "width": 15,
-        "link": True,
-    },
+    *(
+        {
+            "key": f"store_{store}",
+            "title": store,
+            "width": max(15, len(store) + 3),
+            "link_text": "ссылка",
+        }
+        for store in EXCEL_STORES
+    ),
+    *(
+        {
+            "key": f"ai_{store}",
+            "title": f"ai_{store}",
+            "width": max(15, len(store) + 6),
+            "link_text": f"ai_{store}",
+        }
+        for store in EXCEL_STORES
+    ),
 )
 
-DEFAULT_EXCEL_COLUMN_KEYS = {column["key"] for column in EXCEL_COLUMNS}
+# Clients that omit excel_columns expect the original layout and inline cards.
+DEFAULT_EXCEL_COLUMN_KEYS = {
+    column["key"] for column in EXCEL_COLUMNS if not column["key"].startswith("ai_")
+}
 REQUIRED_EXCEL_COLUMN_KEYS = {
     column["key"] for column in EXCEL_COLUMNS if column.get("required")
-}
-STORE_COLUMNS = {
-    column["key"][len("store_"):]: column["key"]
-    for column in EXCEL_COLUMNS
-    if column["key"].startswith("store_")
 }
 
 AI_MAX_BODY = 65536
@@ -170,7 +167,7 @@ def __StoreUrls(data, count):
         if not isinstance(store_urls, dict):
             return None, 'Некорректные ссылки на товары.'
         for store, urls in store_urls.items():
-            if not isinstance(store, str) or store not in STORE_COLUMNS:
+            if not isinstance(store, str) or store not in EXCEL_STORES:
                 return None, 'Неизвестный магазин в ссылках на товары.'
             if not isinstance(urls, list) or len(urls) != count:
                 return None, 'Некорректные ссылки на товары.'
@@ -390,6 +387,10 @@ def download_excel():
         selected_column_keys = set()
 
     selected_column_keys = selected_column_keys | REQUIRED_EXCEL_COLUMN_KEYS
+    # Older clients sent selected URLs with only store_* columns.
+    legacy_links = not any(
+        f'ai_{store}' in selected_column_keys for store in EXCEL_STORES
+    )
     selected_columns = [
         column
         for column in EXCEL_COLUMNS
@@ -423,7 +424,7 @@ def download_excel():
         model.CorrectionCount(item, device_count, tech_reseve)
         if final_quantities is not None:
             item['count'] = final_quantities[row_number - 1]
-        parse_res = model.HandleRowBOM(item, ['elitan', 'chipdip', 'platan', 'promelec', 'dko_electronshik'], manufacturers_settings, parser_filter)
+        parse_res = model.HandleRowBOM(item, EXCEL_STORES, manufacturers_settings, parser_filter)
 
         store_links = {
             store['store_name']: store['order_link']
@@ -441,11 +442,12 @@ def download_excel():
             'manufacturer': parse_res['manufacturer_info']['manufacturer_name'],
             'quantity': int(item['count']),
         }
-        for store, column_key in STORE_COLUMNS.items():
+        for store in EXCEL_STORES:
             selected = store_urls.get(store)
-            values[column_key] = (
-                (selected[row_number - 1] if selected else None)
-                or store_links.get(store, '')
+            card = selected[row_number - 1] if selected else None
+            values[f'ai_{store}'] = card
+            values[f'store_{store}'] = (
+                card if legacy_links and card else store_links.get(store, '')
             )
         ws.append([values[column['key']] for column in selected_columns])
         row_number += 1
@@ -460,10 +462,10 @@ def download_excel():
 
         for cell in ws[column_letter][1:]:
             cell.alignment = Alignment(wrap_text=True, vertical='top')
-            if column.get('link') and cell.value:
+            if column.get('link_text') and cell.value:
                 cell.style = "Hyperlink"
                 cell.hyperlink = cell.value
-                cell.value = "ссылка"
+                cell.value = column['link_text']
 
     if selected_columns and selected_columns[0]['key'] == 'number':
         ws['A1'].alignment = Alignment(

@@ -746,6 +746,13 @@ def test_new_store_urls_are_exported_to_excel(client, platan_id):
     row = load_workbook(BytesIO(result.data)).active[2]
     assert [cell.hyperlink.target for cell in row[3:]] == list(urls.values())
 
+    data['excel_columns'] = [f'ai_{store}' for store in urls]
+    result = client.post('/download_excel', json=data)
+    ws = load_workbook(BytesIO(result.data)).active
+    assert [cell.value for cell in ws[1][3:]] == data['excel_columns']
+    assert [cell.value for cell in ws[2][3:]] == data['excel_columns']
+    assert [cell.hyperlink.target for cell in ws[2][3:]] == list(urls.values())
+
     for store, url in urls.items():
         bad = dict(data, store_urls={store: [url + '/extra']})
         assert client.post('/download_excel', json=bad).status_code == 400

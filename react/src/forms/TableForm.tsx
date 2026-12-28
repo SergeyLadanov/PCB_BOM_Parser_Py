@@ -2,7 +2,14 @@ import React, { useEffect, useState } from 'react'
 import '../scss/styles.scss'
 import '../css/circle_status.css'
 import LinkArray, { OrderLink } from '../components/LinkArray'
-import { ExcelColumnKey, REQUIRED_EXCEL_COLUMN_KEYS } from '../ts/api'
+import {
+  EXCEL_COLUMN_KEYS,
+  excelCardExport,
+  ExcelColumnKey,
+  ExcelStoreUrls,
+  REQUIRED_EXCEL_COLUMN_KEYS
+} from '../ts/api'
+import { Offer, Store, STORES, STORE_LABELS } from '../ts/chipdip'
 import { StorageSettings } from '../ts/StorageSettings'
 import MinimumLotSettingsForm from './MinimumLotSettingsForm'
 import { MinimumLotSettings } from '../ts/minimumLots'
@@ -11,29 +18,19 @@ import type { RenderAi } from './ChipdipForm'
 interface ExcelColumnOption {
   key: ExcelColumnKey
   label: string
-  required?: boolean
 }
 
 const EXCEL_COLUMN_OPTIONS: ExcelColumnOption[] = [
-  { key: 'number', label: '#', required: true },
+  { key: 'number', label: '#' },
   { key: 'designator', label: 'Поз. обознач.' },
-  {
-    key: 'source_name',
-    label: 'Исходное наименование',
-    required: true
-  },
+  { key: 'source_name', label: 'Исходное наименование' },
   { key: 'component_type', label: 'Тип элемента' },
   { key: 'parameters', label: 'Параметры' },
   { key: 'english_name', label: 'Список на англ.' },
   { key: 'russian_name', label: 'Список на рус.' },
   { key: 'manufacturer_part_name', label: 'Наимен. произв.' },
   { key: 'manufacturer', label: 'Производитель' },
-  { key: 'quantity', label: 'Количество', required: true },
-  { key: 'store_elitan', label: 'Ссылка: Элитан' },
-  { key: 'store_chipdip', label: 'Ссылка: Чип и Дип' },
-  { key: 'store_platan', label: 'Ссылка: Платан' },
-  { key: 'store_promelec', label: 'Ссылка: Промэлектроника' },
-  { key: 'store_dko_electronshik', label: 'Ссылка: Электронщик' }
+  { key: 'quantity', label: 'Количество' }
 ]
 
 const addRequiredExcelColumns = (
@@ -41,9 +38,7 @@ const addRequiredExcelColumns = (
 ): ExcelColumnKey[] => {
   const selectedColumns = new Set(columns)
   REQUIRED_EXCEL_COLUMN_KEYS.forEach(key => selectedColumns.add(key))
-  return EXCEL_COLUMN_OPTIONS.filter(option =>
-    selectedColumns.has(option.key)
-  ).map(option => option.key)
+  return EXCEL_COLUMN_KEYS.filter(key => selectedColumns.has(key))
 }
 
 export interface TableRow {
@@ -134,9 +129,13 @@ export function useTableForm(): TableController {
 
 interface TableFormProps {
   form: TableController
+  selections: Record<Store, Record<number, Offer>>
   renderAi?: RenderAi
   disabled: boolean
-  OnDownloadExcelClick?: (columns: ExcelColumnKey[]) => void
+  OnDownloadExcelClick?: (
+    columns: ExcelColumnKey[],
+    urls: ExcelStoreUrls
+  ) => void
   OnDeleteRows?: (status: 'green' | 'gray', updateSource: boolean) => void
   OnApplyMinimumLot: (
     settings: MinimumLotSettings,
@@ -147,6 +146,7 @@ interface TableFormProps {
 
 function TableForm({
   form,
+  selections,
   renderAi,
   disabled,
   OnDownloadExcelClick,
@@ -157,6 +157,10 @@ function TableForm({
   const excelSettingsStorage = React.useMemo(() => new StorageSettings(), [])
   const [excelColumns, setExcelColumns] = useState<ExcelColumnKey[]>(
     () => excelSettingsStorage.ExcelColumns
+  )
+  const cards = React.useMemo(
+    () => excelCardExport(excelColumns, form.RowArray, selections),
+    [excelColumns, form.RowArray, selections]
   )
   const [showExcelSettings, setShowExcelSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<'excel' | 'minimum'>(
@@ -226,7 +230,7 @@ function TableForm({
     event.preventDefault()
 
     if (OnDownloadExcelClick) {
-      OnDownloadExcelClick(excelColumns)
+      OnDownloadExcelClick(excelColumns, cards.urls)
     }
   }
 
@@ -240,11 +244,38 @@ function TableForm({
     excelSettingsStorage.ExcelColumns = nextColumns
   }
 
+  const columnCheckbox = (key: ExcelColumnKey, label: string) => (
+    <input
+      className="form-check-input"
+      type="checkbox"
+      id={`excel-column-${key}`}
+      aria-label={label}
+      title={key.startsWith('ai_') ? key : label}
+      checked={excelColumns.includes(key)}
+      disabled={REQUIRED_EXCEL_COLUMN_KEYS.includes(key)}
+      onChange={event => handleExcelColumnChange(key, event.target.checked)}
+    />
+  )
+
   return (
     <>
       <div className="row p-1">
         <div className="col-md-5 d-flex flex-column justify-content-end">
           <p className="h5">Таблица для заказа</p>
+          {!disabled && (renderAi || cards.selected > 0) && (
+            <div className="small mb-2" role="status">
+              {!cards.selected ? (
+                'Для экспорта карточек ИИ отметьте товары галочкой рядом с названием.'
+              ) : cards.included < cards.selected ? (
+                <span className="text-warning-emphasis">
+                  Карточки ИИ в Excel · {cards.included} из {cards.selected}.
+                  Проверьте включённые столбцы.
+                </span>
+              ) : (
+                <>Карточки ИИ в Excel · {cards.included}</>
+              )}
+            </div>
+          )}
         </div>
         {!disabled && (
           <div className="col-md-auto ms-auto d-flex align-items-end justify-content-md-end">
@@ -308,28 +339,58 @@ function TableForm({
                       />
                     ) : (
                       <>
-                        <p className="fw-semibold mb-2">Столбцы Excel</p>
+                        <table className="table table-sm text-center mb-2">
+                          <thead>
+                            <tr>
+                              <th className="text-start">Магазин</th>
+                              <th>Поиск</th>
+                              <th>Карточка ИИ</th>
+                              <th>Выбрано</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {STORES.map(store => (
+                              <tr key={store}>
+                                <th
+                                  scope="row"
+                                  className="text-start fw-normal"
+                                >
+                                  {STORE_LABELS[store]}
+                                </th>
+                                <td>
+                                  {columnCheckbox(
+                                    `store_${store}`,
+                                    `Поиск · ${STORE_LABELS[store]}`
+                                  )}
+                                </td>
+                                <td>
+                                  {columnCheckbox(
+                                    `ai_${store}`,
+                                    `Карточка ИИ · ${STORE_LABELS[store]}`
+                                  )}
+                                </td>
+                                <td>{cards.counts[store]}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        <p className="small text-body-secondary mb-2">
+                          Здесь вы включаете столбцы. Чтобы добавить ссылку на
+                          товар, отметьте его в карточке или используйте
+                          массовый выбор в разделе «Поиск через ИИ».
+                        </p>
+                        <p className="fw-semibold mb-2">Данные компонентов</p>
                         {EXCEL_COLUMN_OPTIONS.map(option => (
                           <div className="form-check" key={option.key}>
-                            <input
-                              className="form-check-input"
-                              type="checkbox"
-                              id={`excel-column-${option.key}`}
-                              checked={excelColumns.includes(option.key)}
-                              disabled={option.required}
-                              onChange={event =>
-                                handleExcelColumnChange(
-                                  option.key,
-                                  event.target.checked
-                                )
-                              }
-                            />
+                            {columnCheckbox(option.key, option.label)}
                             <label
                               className="form-check-label"
                               htmlFor={`excel-column-${option.key}`}
                             >
                               {option.label}
-                              {option.required && (
+                              {REQUIRED_EXCEL_COLUMN_KEYS.includes(
+                                option.key
+                              ) && (
                                 <span className="text-body-secondary small">
                                   {' '}
                                   (обязательно)

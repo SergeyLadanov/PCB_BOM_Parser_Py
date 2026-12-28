@@ -32,7 +32,8 @@ export class StorageSettings {
   private _ManSmdCerCapIndex: StorageValue<number>
   private _ManSmdTantCapIndex: StorageValue<number>
 
-  private _ExcelColumns: StorageValue<string>
+  private _LegacyExcelColumns = new StorageValue('excel_export_columns', '')
+  private _ExcelColumns = new StorageValue('excel_export_columns_v2', '')
 
   constructor() {
     const SAVE_BOM_STORAGE_KEY = 'save_bom'
@@ -49,7 +50,6 @@ export class StorageSettings {
     const MAN_SMDRES_INDEX_STORAGE_KEY = 'man_smdres_ind'
     const MAN_SMDCERCAP_INDEX_STORAGE_KEY = 'man_cercap_ind'
     const MAN_SMDTANTCAP_INDEX_STORAGE_KEY = 'man_tantcap_ind'
-    const EXCEL_COLUMNS_STORAGE_KEY = 'excel_export_columns'
 
     this._ManSmdResIndex = new StorageValue<number>(
       MAN_SMDRES_INDEX_STORAGE_KEY,
@@ -62,10 +62,6 @@ export class StorageSettings {
     this._ManSmdTantCapIndex = new StorageValue<number>(
       MAN_SMDTANTCAP_INDEX_STORAGE_KEY,
       0
-    )
-    this._ExcelColumns = new StorageValue<string>(
-      EXCEL_COLUMNS_STORAGE_KEY,
-      JSON.stringify(DEFAULT_EXCEL_COLUMN_KEYS)
     )
 
     this._SaveBom = new StorageValue<boolean>(SAVE_BOM_STORAGE_KEY, false)
@@ -122,9 +118,10 @@ export class StorageSettings {
     this._ManSmdTantCapIndex.Val = val
   }
 
-  get ExcelColumns(): ExcelColumnKey[] {
+  private readExcelColumns(saved: string, legacy = false): ExcelColumnKey[] {
     try {
-      const storedColumns: unknown = JSON.parse(this._ExcelColumns.Val)
+      if (!saved) return DEFAULT_EXCEL_COLUMN_KEYS
+      const storedColumns: unknown = JSON.parse(saved)
       if (Array.isArray(storedColumns)) {
         const selectedColumns = new Set<ExcelColumnKey>(
           storedColumns.filter(
@@ -133,6 +130,16 @@ export class StorageSettings {
               EXCEL_COLUMN_KEYS.includes(key as ExcelColumnKey)
           )
         )
+        // The old store column included selected cards as well as search links.
+        if (
+          legacy &&
+          !STORES.some(store => selectedColumns.has(`ai_${store}`))
+        ) {
+          for (const store of STORES) {
+            if (selectedColumns.has(`store_${store}`))
+              selectedColumns.add(`ai_${store}`)
+          }
+        }
         REQUIRED_EXCEL_COLUMN_KEYS.forEach(key => selectedColumns.add(key))
         return EXCEL_COLUMN_KEYS.filter(key => selectedColumns.has(key))
       }
@@ -141,6 +148,14 @@ export class StorageSettings {
     }
 
     return DEFAULT_EXCEL_COLUMN_KEYS
+  }
+
+  get ExcelColumns(): ExcelColumnKey[] {
+    const current = this._ExcelColumns.Val
+    return this.readExcelColumns(
+      current || this._LegacyExcelColumns.Val,
+      !current
+    )
   }
 
   set ExcelColumns(val: ExcelColumnKey[]) {
@@ -259,6 +274,10 @@ export class StorageSettings {
   }
 
   LoadConfig() {
+    const legacy = this._LegacyExcelColumns.Val
+    if (legacy && !this._ExcelColumns.Val) {
+      this.ExcelColumns = this.readExcelColumns(legacy, true)
+    }
     if (!this.SaveBom) {
       this._Bom.Clear()
     }

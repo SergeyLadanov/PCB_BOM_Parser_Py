@@ -1,3 +1,5 @@
+import { emptyStoreMap, STORES, Store, Offer } from './chipdip'
+
 export enum ApiUrls {
   API_URL = './bom_data',
   DOWNLOAD_CSV_URL = './download_csv',
@@ -45,11 +47,8 @@ export type ExcelColumnKey =
   | 'manufacturer_part_name'
   | 'manufacturer'
   | 'quantity'
-  | 'store_elitan'
-  | 'store_chipdip'
-  | 'store_platan'
-  | 'store_promelec'
-  | 'store_dko_electronshik'
+  | `store_${Store}`
+  | `ai_${Store}`
 
 export const EXCEL_COLUMN_KEYS: ExcelColumnKey[] = [
   'number',
@@ -62,11 +61,8 @@ export const EXCEL_COLUMN_KEYS: ExcelColumnKey[] = [
   'manufacturer_part_name',
   'manufacturer',
   'quantity',
-  'store_elitan',
-  'store_chipdip',
-  'store_platan',
-  'store_promelec',
-  'store_dko_electronshik'
+  ...STORES.map(store => `store_${store}` as const),
+  ...STORES.map(store => `ai_${store}` as const)
 ]
 
 export const REQUIRED_EXCEL_COLUMN_KEYS: ExcelColumnKey[] = [
@@ -76,6 +72,29 @@ export const REQUIRED_EXCEL_COLUMN_KEYS: ExcelColumnKey[] = [
 ]
 
 export const DEFAULT_EXCEL_COLUMN_KEYS: ExcelColumnKey[] = EXCEL_COLUMN_KEYS
+
+export type ExcelStoreUrls = Partial<Record<Store, (string | null)[]>>
+
+export function excelCardExport(
+  columns: ExcelColumnKey[],
+  rows: { Id: number }[],
+  selections: Record<Store, Record<number, Offer>>
+) {
+  const urls: ExcelStoreUrls = {}
+  const counts = emptyStoreMap(() => 0)
+  let selected = 0
+  let included = 0
+  for (const store of STORES) {
+    const links = rows.map(row => selections[store][row.Id]?.url ?? null)
+    counts[store] = links.filter(Boolean).length
+    selected += counts[store]
+    if (counts[store] && columns.includes(`ai_${store}`)) {
+      urls[store] = links
+      included += counts[store]
+    }
+  }
+  return { urls, counts, selected, included }
+}
 
 export interface ResultLink {
   order_link: string

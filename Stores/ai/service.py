@@ -6,7 +6,7 @@ import threading
 import time
 
 from . import cards, config, model, parameters, quota, registry
-from .errors import LookupError
+from .errors import AnswerError, LookupError
 from .quota import reset_usage, usage
 
 MAX_CACHE_ENTRIES = 500
@@ -84,41 +84,63 @@ def _lookup(store, name, query, credentials, quantity, refresh, catalog_term):
         return cached
 
     search_name = parameters.search_name(name, query)
-    direct = provider.direct_term(name, catalog_term) if provider.query_prompt else None
-    if direct:
-        items, citations = [{'title': direct}], set()
-    else:
-        items, citations = model.search(provider, search_name, query, quantity, credentials)
     expected = parameters.parameters(query)
-    candidates = provider.offers(name, items)
-    deadline = time.monotonic() + min(config.timeout(), 25 if provider.query_prompt else 10)
-    offers = []
-    manual = []
+    direct = provider.direct_term(name, catalog_term) if provider.query_prompt else None
+    terms = provider.passive_terms(name, expected) if search_name == query else []
+    checked = []
     if provider.query_prompt:
-        candidates = [c for c in candidates if parameters.compatible(expected, c['title'])]
-        checked = provider.resolve(name, candidates, deadline)
-    else:
-        checked = cards.check(provider, candidates, quantity, deadline)
-    for offer in checked:
-        if not parameters.compatible(expected, offer['title']):
-            continue
-        # If neither the search metadata nor a live page backs the URL,
-        # show only the part name for a manual search.
-        if not provider.query_prompt and not offer['verified'] and offer['url'] not in citations:
-            manual.append(offer['title'])
-            continue
-        offers.append(offer)
+        if direct:
+            items = [{'title': direct}]
+        else:
+            items, _ = model.search(provider, search_name, query, quantity, credentials)
+        candidates = [c for c in provider.offers(name, items)
+                      if parameters.compatible(expected, c['title'])]
+        deadline = time.monotonic() + min(config.timeout(), 25)
+        checked = provider.resolve(name, candidates, deadline, quantity)
+    elif terms:
+        deadline = time.monotonic() + min(config.timeout(), 10)
+        checked = provider.find_passives(terms, expected, quantity, deadline)
 
-    offers = cards.shortlist(offers)
+    offers = cards.shortlist(o for o in checked if parameters.compatible(expected, o['title']))
     assessment_failed = False
     assessment_reason = ''
-    if provider.query_prompt and offers:
+    if offers:
         try:
             assessment_reason = model.assess_catalog(provider, search_name, query, offers, credentials)
         except LookupError as error:
             if error.status != 502:
                 raise
             assessment_failed = True
+
+    manual = []
+    web_search_failed = False
+    if not provider.query_prompt and not assessment_failed and not any(o['match'] == 'exact' for o in offers):
+        try:
+            # Preserve catalog cards and allow a retry if the follow-up answer is malformed.
+            items, citations = model.search(provider, search_name, query, quantity, credentials,
+                                           allow_manual_links=not offers)
+        except AnswerError:
+            if not offers:
+                raise
+            web_search_failed = True
+            items, citations = [], set()
+        # Keep rejected catalog cards available for manual review only.
+        rejected = {o['url'] for o in offers}
+        candidates = [c for c in provider.offers(name, items) if c['url'] not in rejected]
+        deadline = time.monotonic() + min(config.timeout(), 10)
+        web = []
+        for offer in cards.check(provider, candidates, quantity, deadline):
+            if (not parameters.compatible(expected, offer['title'])
+                    or not parameters.compatible(expected, offer.get('description', ''))):
+                continue
+            if not offer['verified'] and offer['url'] not in citations:
+                manual.append(offer['title'])
+                continue
+            web.append(offer)
+        if web:
+            offers = cards.shortlist(web + offers)[:3]
+            assessment_reason = ''
+
     best = next((o for o in offers if o['match'] == 'exact'
                  and o['status'] not in ('order', 'short')), None)
     result = {
@@ -132,12 +154,18 @@ def _lookup(store, name, query, credentials, quantity, refresh, catalog_term):
     }
     if direct and not offers:
         result['reason'] = f'Нет точного совпадения в прайсе для «{direct}».'
+    if terms and not offers:
+        result['catalog_search'] = ' '.join(terms[0].split()[:2])
     if best:
-        field = 'recommended' if best['status'] == 'in_stock' else 'suggested'
+        enough = (best['verified'] and best['status'] == 'in_stock'
+                  and best.get('available') is not None and not best.get('aggregate'))
+        field = 'recommended' if enough else 'suggested'
         result[field] = best['url']
     if assessment_failed:
         result['assessment_failed'] = True
         result['reason'] = 'Не удалось получить оценку ИИ. Можно повторить поиск.'
+    elif web_search_failed:
+        result['web_search_failed'] = True
     else:
         _cache_set(key, result)
     return result

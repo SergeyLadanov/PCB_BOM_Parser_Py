@@ -470,8 +470,8 @@ function TableForm({
         )}
       </div>
       <div className="bd-example-snippet bd-code-snippet">
-        <div className="bd-example m-0 border-0 table-responsive">
-          <table id="res_table" className="table table-striped table-hover">
+        <div className="bd-example m-0 border-0 table-responsive bom-table">
+          <table id="res_table" className="table table-hover">
             <thead>
               <tr>
                 <th scope="col">#</th>
@@ -490,38 +490,54 @@ function TableForm({
             <tbody id="res_table_body">
               {!disabled && (
                 <>
-                  {form.RowArray.map((item, index) => (
-                    <tr key={item.Id} style={{ verticalAlign: 'middle' }}>
-                      <th scope="row">{(index + 1).toString()}</th>
-                      <td>{item.Designator || '—'}</td>
-                      <td>{item.Name}</td>
-                      <td>{item.Type}</td>
-                      <td style={{ fontSize: '12px' }}>
-                        {item.Parameters.map((parameter, index) => (
-                          <span key={index}>
-                            {parameter}
-                            <br />
-                          </span>
-                        ))}
-                      </td>
-                      <td>{item.Quantity.toString()}</td>
-                      <td>
-                        <LinkArray
-                          Links={item.Links}
-                          HandleClick={() => handleLinkClick(index)}
-                        />
-                      </td>
-                      {renderAi && (
-                        <td>{renderAi(index, () => handleLinkClick(index))}</td>
-                      )}
-                      <td className="text-center">
-                        <button
-                          className={`circle-button ${form.RowStatusArray[index]}`}
-                          onClick={() => handleButtonClick(index)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
+                  {form.RowArray.map((item, index) => {
+                    const ai = renderAi?.(index, () => handleLinkClick(index))
+                    return (
+                      <React.Fragment key={item.Id}>
+                        <tr
+                          className={
+                            index % 2 === 0
+                              ? 'align-middle bom-striped'
+                              : 'align-middle'
+                          }
+                        >
+                          <th scope="row">{(index + 1).toString()}</th>
+                          <td>{item.Designator || '—'}</td>
+                          <td>{item.Name}</td>
+                          <td>{item.Type}</td>
+                          <td style={{ fontSize: '12px' }}>
+                            {item.Parameters.map((parameter, index) => (
+                              <span key={index}>
+                                {parameter}
+                                <br />
+                              </span>
+                            ))}
+                          </td>
+                          <td>{item.Quantity.toString()}</td>
+                          <td>
+                            <LinkArray
+                              Links={item.Links}
+                              HandleClick={() => handleLinkClick(index)}
+                            />
+                          </td>
+                          {ai && <td>{ai.cell}</td>}
+                          <td className="text-center">
+                            <button
+                              className={`circle-button ${form.RowStatusArray[index]}`}
+                              onClick={() => handleButtonClick(index)}
+                            />
+                          </td>
+                        </tr>
+                        {ai?.details && (
+                          <tr>
+                            <td colSpan={9} className="bg-body-tertiary p-3">
+                              {ai.details}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    )
+                  })}
                 </>
               )}
             </tbody>

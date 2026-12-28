@@ -64,6 +64,9 @@ export interface Offer {
   price?: number | null
   price_from?: boolean
   verified?: boolean
+  access_limited?: boolean
+  aggregate?: boolean
+  match?: Match
   status?: 'unchecked' | 'unknown' | 'order' | 'in_stock' | 'short'
   available?: number | null
   required?: number
@@ -81,12 +84,14 @@ export interface Lookup {
   stale?: boolean
   suggested?: string | null
   assessment_failed?: boolean
+  web_search_failed?: boolean
   recommended?: string | null
   match?: Match
   reason?: string
   api_calls?: number
   cached?: boolean
   manual_titles?: string[]
+  catalog_search?: string
   answerError?: string
 }
 
@@ -150,6 +155,22 @@ export function invalidateQuantities(
   return next
 }
 
+export function lookupError(result?: Lookup) {
+  if (result?.assessment_failed) return 'Не удалось получить оценку ИИ'
+  if (result?.web_search_failed)
+    return 'Не удалось выполнить дополнительный веб-поиск'
+  return result?.answerError
+}
+
+export function hasConfirmedStock(offer?: Offer) {
+  return (
+    !!offer?.verified &&
+    !offer.aggregate &&
+    offer.status === 'in_stock' &&
+    offer.available != null
+  )
+}
+
 /**
  * Возвращает выбор с добавленными рекомендациями ИИ для всех строк,
  * где пользователь ещё ничего не выбрал.
@@ -165,12 +186,7 @@ export function advisedOffers(
     const result = results[part.id]
     if (!result?.recommended || result.match !== 'exact') continue
     const offer = result.offers.find(item => item.url === result.recommended)
-    if (
-      !offer?.verified ||
-      offer.status !== 'in_stock' ||
-      offer.available == null
-    )
-      continue
+    if (!hasConfirmedStock(offer)) continue
     const total = parts.reduce(
       (sum, row) => sum + (next[row.id]?.url === offer.url ? row.quantity : 0),
       part.quantity

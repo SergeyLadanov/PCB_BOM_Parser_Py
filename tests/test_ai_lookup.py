@@ -332,6 +332,51 @@ def test_elitan_relay_retry(client, monkeypatch):
     assert [o['title'] for o in result['offers']] == ['R3']
 
 
+@pytest.mark.parametrize('total,stocks,available,status,required,aggregate', [
+    (8, [{'stock_cache': None, 'mincount': '2'}], 8, 'in_stock', 6, False),
+    ('9', [{'min_count': '5', 'normoupakovka': '5'}], 9, 'short', 10, False),
+    (20, [{'stock_cache': 20, 'normoupakovka': 100.0}], 20, 'short', 100, False),
+    (20, [{'stock_cache': 20, 'mincount': '1 000'}], 20, 'short', 1000, False),
+    (20, [{'stock_cache': 20, 'min_count': '1\u202f000'}], 20, 'short', 1000, False),
+    (20, [{'stock_cache': 20, 'normoupakovka': '5.0'}], 20, 'in_stock', 10, False),
+    (20, [{'stock_cache': 20, 'normoupakovka': 2.5}], 20, 'in_stock', 6, True),
+    (20, [{'stock_cache': 20, 'mincount': '>10'}], 20, 'in_stock', 6, True),
+    (20, [{'stock_cache': 20, 'min_count': '1 00'}], 20, 'in_stock', 6, True),
+    (None, [{'stock_cache': 20, 'min_count': '?'}], None, 'unchecked', None, False),
+    (30, [{'stock_cache': 20, 'mincount': '?', 'term_delay': 0},
+          {'stock_cache': 10, 'term_delay': 2}], 10, 'in_stock', 6, False),
+    (30, [{'stock_cache': '10', 'normoupakovka': '4', 'term_delay': '0'},
+          {'stock_cache': '20', 'term_delay': '5'}], 10, 'in_stock', 8, False),
+    (30, [{'stock_cache': '10', 'mincount': '15'},
+          {'stock_cache': '20', 'term_delay': '5'}], 20, 'in_stock', 6, False),
+    (77607, [{'stock_cache': None}, {'stock_cache': None}], 77607, 'in_stock', 6, True),
+    (9, [{'stock_cache': '4'}, {'stock_cache': '5'}], 9, 'in_stock', 6, True),
+    (4, [], 4, 'short', 6, True),
+    ('>100', [], None, 'unchecked', None, False),
+])
+def test_elitan_stock_from_price_list(client, monkeypatch, total, stocks, available,
+                                     status, required, aggregate):
+    row = dict(Ntovara=17, partname='DWM1000@QORVO', count_stock=total, stock=stocks)
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', lambda *_: [row])
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: assessment({'id': 1}))
+    body = dict(store='elitan', name='DWM1000', query='DWM1000', quantity=6)
+    result = client.post('/ai/lookup', headers=headers(), json=body).json
+    offer, = result['offers']
+    assert offer['verified'] == (available is not None)
+    assert (offer.get('available'), offer['status'], offer.get('required')) == (available, status, required)
+    assert bool(offer.get('aggregate')) == aggregate
+    assert bool(result['recommended']) == (status == 'in_stock' and not aggregate)
+    if available:
+        assert f'{available} шт.' in offer['stock']
+
+
+def test_elitan_ignores_incoming_only(client, monkeypatch):
+    row = dict(Ntovara=17, partname=MPN, count_stock=0, count_race=500)
+    monkeypatch.setattr('Stores.ai.providers.elitan._catalog', lambda *_: [row])
+    result = client.post('/ai/lookup', headers=headers(), json=dict(PART, store='elitan')).json
+    assert not result['offers']
+
+
 def test_elitan_mpn_and_store_setting(client, monkeypatch):
     from Stores.ai.registry import get
     offers = get('elitan').offers(MPN, [{'title': MPN + '-other'}, OFFER])
@@ -510,6 +555,8 @@ def test_unverified_snippet_is_only_a_suggestion(client, monkeypatch):
     assert response['recommended'] is None
     assert response['suggested'] == URL + '0'
     assert response['offers'][0]['status'] == 'unchecked'
+    assert response['offers'][0]['stock'] == 'В наличии 500 шт. (поиск)'
+    assert response['offers'][0].get('available') is None
     for text in ('Нет в наличии', 'Не в наличии'):
         monkeypatch.setitem(OFFER, 'info', text)
         assert not lookup_pages(client, monkeypatch, [None], refresh=True)['offers']
@@ -611,9 +658,140 @@ def test_explicit_parameter_conflicts(query, title, ok):
     assert compatible(parameters(query), title) is ok
 
 
-def test_access_challenge_is_not_a_product_or_a_dead_link(client, monkeypatch):
-    result = lookup_pages(client, monkeypatch, [b'<form id="captcha"></form>'])
+@pytest.mark.parametrize('html', [b'<form id="captcha"></form>', b'<title>DDoS-Guard</title>'])
+def test_access_challenge_is_not_a_product_or_a_dead_link(client, monkeypatch, html):
+    result = lookup_pages(client, monkeypatch, [html])
     assert result['offers'][0]['status'] == 'unchecked'
+    assert result['offers'][0]['access_limited'] is True
+    assert not result['recommended']
+
+
+@pytest.mark.parametrize('stock', [
+    'Остаток: <b>1&nbsp;240</b> шт.',
+    '1 240 шт. на складе',
+    '<div>Упаковка: 100 шт.</div><div><b>1 240</b> шт. в наличии</div>',
+    'В наличии<br><span>1 240</span> шт.',
+    '<div>Минимальная партия 100 шт.</div><div>Остаток: 1 240 шт.</div>',
+    'В наличии (1 240 штук)',
+    'В наличии: ( <b>1 240</b> шт. )',
+    'Цена от 10 шт. В наличии 1 240 шт.',
+    '<meta itemprop="inventoryLevel" content="1240">',
+    '<span itemprop="inventoryLevel"><meta itemprop="value" content="1240"></span>',
+    '<meta itemprop="inventoryLevel" content="1240"> Минимальная партия 10 шт.',
+    '<meta itemprop="inventoryLevel" content="1240"> Упаковка 100 шт. Цена от 10 шт.',
+    '<meta itemprop="inventoryLevel" content="1240"> В наличии 1 240 шт.',
+])
+def test_chipdip_verified_quantity_formats(client, monkeypatch, stock):
+    html = f'''<h1>{MPN}</h1><div itemprop="offers">
+        <span hidden>В наличии 0 шт.</span>{stock}
+        <input class="ordering__value_quantity" min="5" step="5"></div>'''
+    result = lookup_pages(client, monkeypatch, [html], quantity=7)
+    offer, = result['offers']
+    assert offer['verified'] and result['recommended'] == offer['url']
+    assert (offer['available'], offer['required']) == (1240, 10)
+
+
+@pytest.mark.parametrize('controls,minimum,step,required', [
+    ('<input hidden class="ordering__value_quantity" data-min="150" data-step="50">', 150, 50, 150),
+    ('<div style="display:none">В наличии 500 шт.'
+     '<input class="ordering__value_quantity" min="40" step="80"></div>', 40, 80, 120),
+    ('<input hidden class="ordering__value_quantity" data-min="1" data-step="1">'
+     '<input class="ordering__value_quantity" min="150" step="50">', 150, 50, 150),
+    ('<input type="hidden" class="ordering__value_quantity" min="1" step="1">'
+     '<input class="ordering__value_quantity" min="150" step="50">', 150, 50, 150),
+])
+def test_chipdip_lot_constraints_survive_hidden_controls(client, monkeypatch, controls,
+                                                        minimum, step, required):
+    html = f'<h1>{MPN}</h1><div id="ordering">В наличии 100 шт.{controls}</div>'
+    result = lookup_pages(client, monkeypatch, [html], quantity=50)
+    offer, = result['offers']
+    assert (offer['min_lot'], offer['step'], offer['required']) == (minimum, step, required)
+    assert offer['available'] == 100 and offer['status'] == 'short'
+    assert not result['recommended'] and not result.get('suggested')
+
+
+@pytest.mark.parametrize('stock', [
+    'В наличии более 10 шт.', 'до 500 шт. в наличии', 'В наличии 10–20 шт.',
+    'В наличии, цена от 10 шт.', 'В наличии 10 шт. Под заказ',
+    'В наличии 10 шт. <span itemprop="availability" content="PreOrder"></span>',
+    'На складе 10 шт. На складе 15 шт.',
+    '<div>Минимальная партия 100 шт.</div><div>Остаток: менее 5 шт.</div>',
+    '<div>100 шт.</div><div>В наличии менее 5 шт.</div>',
+    '<b>100</b> шт.<br>На складе уточняйте',
+    'Упаковка: 100 шт. В наличии менее 5 шт.',
+    'Цена за 100 шт. На складе уточняйте',
+    '<div>Остаток</div><div>100 шт. в упаковке</div>',
+    '<div>Доступно</div><table><tr><td>100 шт.</td><td>2 руб./шт.</td></tr></table>',
+    'В наличии <b>100 шт.</b> в упаковке',
+    'В наличии (100 шт.) в упаковке',
+    '<div>100 шт. В наличии уточняйте</div>',
+    '<meta itemprop="inventoryLevel" content="500"><meta itemprop="inventoryLevel" content="5">',
+    '<meta itemprop="inventoryLevel" content="500"> В наличии 3 шт.',
+    '<meta itemprop="inventoryLevel" content="500"> На складе 10 шт. На складе 15 шт.',
+    '<meta itemprop="inventoryLevel" content="500"> Остаток: менее 5 шт.',
+    '<meta itemprop="inventoryLevel" content="500"> В наличии (менее 5 шт.)',
+    '<meta itemprop="inventoryLevel" content="500"> На складе: ( <b>3–5</b> шт. )',
+    '<meta itemprop="inventoryLevel" content="500"> В наличии 10–20 шт.',
+    '<meta itemprop="inventoryLevel" content="500"> До 5 шт. в наличии',
+    '<meta itemprop="inventoryLevel" content="500"> В наличии: не более 3 шт.',
+    '<meta itemprop="inventoryLevel" content="500"> Не менее 3 шт. на складе',
+    '<meta itemprop="inventoryLevel" content="500"><div>На складе</div><div>3 шт.</div>',
+    '<meta itemprop="inventoryLevel" content="500"><div>Остаток:</div><div>не более 3 шт.</div>',
+])
+def test_chipdip_rejects_ambiguous_stock(client, monkeypatch, stock):
+    result = lookup_pages(client, monkeypatch, [card(stock)])
+    assert not result['recommended']
+    assert result['offers'][0]['available'] is None
+
+
+@pytest.mark.parametrize('stock', [
+    'Будет доступно 100 шт. через 5 дней',
+    '100 шт. будут доступны через 5 дней',
+    'Доступно через 5 дней',
+    'Доступно 100 шт. через 5 дней',
+    'В наличии (100 шт.) через 5 дней',
+    'На складе: ( <b>100</b> шт. ) через 5 дней',
+])
+def test_chipdip_future_stock_is_not_available_now(client, monkeypatch, stock):
+    result = lookup_pages(client, monkeypatch, [
+        card('<meta itemprop="inventoryLevel" content="100">' + stock)
+    ], quantity=50)
+    offer, = result['offers']
+    assert offer['status'] == 'order' and offer['available'] is None
+    assert not result['recommended'] and not result.get('suggested')
+
+
+def test_chipdip_unscoped_ordering_must_belong_to_heading(client, monkeypatch):
+    html = f'''<main><h1>{MPN}</h1></main>
+        <aside><h2>Другой товар</h2><div id="ordering">В наличии 100 шт.</div></aside>'''
+    result = lookup_pages(client, monkeypatch, [html], quantity=50)
+    assert not result['offers'] and not result['recommended']
+
+
+@pytest.mark.parametrize('related', [
+    '<aside itemscope itemtype="https://schema.org/Product"><h2>Другой товар</h2>'
+    '<div itemprop="offers">В наличии 100 шт.</div></aside>',
+    '<aside><div itemprop="offers">В наличии 100 шт.</div></aside>',
+    '<aside itemscope itemtype="https://schema.org/Product"><div id="ordering">В наличии 100 шт.</div></aside>',
+])
+def test_chipdip_does_not_borrow_other_product_stock(client, monkeypatch, related):
+    html = f'''<main itemscope itemtype="https://schema.org/Product">
+        <h1 itemprop="name">{MPN}</h1></main>{related}'''
+    result = lookup_pages(client, monkeypatch, [html])
+    assert not result['offers'] and not result['recommended']
+
+
+def test_chipdip_uses_only_the_main_product_offer(client, monkeypatch):
+    html = f'''<main itemscope itemtype="https://schema.org/Product">
+        <h1 itemprop="name">{MPN}</h1>
+        <aside itemscope itemtype="https://schema.org/Product">
+          <div itemprop="offers">В наличии 100 шт.</div>
+        </aside>
+        <section><div itemprop="offers">В наличии 3 шт.</div></section>
+        </main>'''
+    result = lookup_pages(client, monkeypatch, [html], quantity=4)
+    offer, = result['offers']
+    assert offer['available'] == 3 and offer['status'] == 'short'
     assert not result['recommended']
 
 

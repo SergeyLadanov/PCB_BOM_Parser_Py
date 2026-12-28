@@ -1,4 +1,6 @@
 from io import BytesIO
+import json
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -9,7 +11,7 @@ from Stores.ai.providers.platan import provider as platan
 from Stores.ai.providers.promelec import provider as promelec
 
 from tests.test_chipdip import response
-from tests.test_ai_lookup import headers
+from tests.test_ai_lookup import assessment, headers
 from web_controller import app
 
 
@@ -401,6 +403,162 @@ def test_electronshik_zero_stock_heading_overrides_warehouse(client, monkeypatch
                        'https://www.electronshik.ru/item/ST/STM32H743ZIT6', html, 5)
     assert body['offers'] == []
     assert body['recommended'] is None
+
+
+@pytest.mark.parametrize('query,term,description,wrong', [
+    ('4,7кОм 1% 0603', '0603 4K7 1%', '4.7 кОм 1% 0603', '47 кОм 1% 0603'),
+    ('10кОм 1% 0.1Вт 0603', '0603 10K 1%', '10 кОм 1% 100 мВт 0603', '10 кОм 1% 50 мВт 0603'),
+    ('0Ом 0603', '0603 0R', '0 Ом 0603', '0.1 Ом 0603'),
+    ('100нФ 16В X7R 10% 0603', '0603 0.1uF 16V X7R 10%',
+     '0.1 мкФ ±10% 16 В X7R 0603', '0.1 мкФ ±10% 6.3 В X7R 0603'),
+    ('12пФ 50В C0G 0603', '0603 12pF 50V NP0', '12 пФ 50 В NP0 0603', '12 пФ 50 В X7R 0603'),
+])
+def test_electronshik_checks_catalog_descriptions_before_assessment(
+        client, monkeypatch, query, term, description, wrong):
+    searches = []
+    def fetch(site, url, timeout):
+        assert site == 'electronshik.ru'
+        if '/search?' in url:
+            searches.append(parse_qs(urlsplit(url).query)['query'][0])
+            return ''.join(f'''<tr class="product-row"><td>
+                <a class="part-name" href="{path}">Part</a></td></tr>''' for path in (
+                    'https://example.org/item/YAG/INVALID', '/item/YAG/WRONG',
+                    '/item/YAG/GOOD', '/item/YAG/GOOD', '/item/../BAD'))
+        assert url in ('https://www.electronshik.ru/item/YAG/GOOD',
+                       'https://www.electronshik.ru/item/YAG/WRONG')
+        return f'''<meta itemprop="description" content="Part / Yageo">
+            <h1>Part / Yageo</h1>
+            <div class="item-page_description">{description if url.endswith('GOOD') else wrong}</div>
+            <table id="offers"><tr class="element-invisible--seo-friendly">
+            <td class="offer-header-avail">100 шт.</td></tr></table>'''
+
+    def assess(request, timeout):
+        body = json.loads(request.data)
+        assert 'tools' not in body
+        candidate, = json.loads(body['input'])['candidates']
+        assert candidate['description'] == description
+        return assessment({'id': candidate['id'], 'reason': 'Верные параметры'})
+
+    monkeypatch.setattr(cards, 'fetch_html', fetch)
+    monkeypatch.setattr(transport, 'urlopen', assess)
+    part = dict(store=dko.store, name=query, query=query, quantity=3)
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert searches == [term]
+    offer, = result['offers']
+    assert offer['status'] == 'unknown' and offer['available'] is None
+    assert result['suggested'].endswith('/GOOD') and not result['recommended']
+    assert result['api_calls'] == 1
+
+
+@pytest.mark.parametrize('description', [
+    '<meta itemprop="description" content="47 кОм 0603">',
+    '<meta itemprop="description" content="10 кОм 0603">'
+    '<div class="item-page_description">47 кОм 0603</div>',
+    '<div itemprop="description">47 кОм 0603</div>',
+])
+def test_electronshik_web_search_rejects_conflicting_description(client, monkeypatch, description):
+    url = 'https://www.electronshik.ru/item/YAG/RC0603'
+    html = f'''<h1>RC0603</h1>{description}
+        <table id="offers"><tr><td class="offer-header-avail">100 шт.</td></tr></table>'''
+    monkeypatch.setattr(cards, 'fetch_html', lambda *a: None)
+    monkeypatch.setattr(cards, 'fetch', lambda *a: html)
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: response([
+        dict(url=url, title='RC0603', match='exact')
+    ]))
+    part = dict(store=dko.store, name='10k 0603', query='10кОм 0603')
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert not result['offers'] and not result['recommended']
+
+
+def test_electronshik_falls_back_to_web_search(client, monkeypatch):
+    url = 'https://www.electronshik.ru/item/YAG/RC0603'
+    def respond(request, timeout):
+        assert json.loads(request.data)['tools'][0]['type'] == 'web_search'
+        return response([dict(url=url, title='RC0603', match='exact')])
+
+    monkeypatch.setattr(cards, 'fetch_html', lambda *a: None)
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    part = dict(store=dko.store, name='10k 0603', query='10кОм 0603')
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert result['suggested'] == url and result['api_calls'] == 1
+
+
+@pytest.mark.parametrize('outcome', [
+    'found', 'empty', 'assessment_error', 'web_error', 'web_error_with_citation', 'no_web_access',
+])
+def test_electronshik_web_search_after_negative_assessment(client, monkeypatch, outcome):
+    original = 'https://www.electronshik.ru/item/YAG/INCOMPLETE'
+    alternative = 'https://www.electronshik.ru/item/YAG/EXACT'
+    calls = []
+
+    def fetch(site, url, timeout):
+        if '/search?' in url:
+            return '''<tr class="product-row"><td>
+                <a class="part-name" href="/item/YAG/INCOMPLETE">Part</a></td></tr>'''
+        assert url in (original, alternative)
+        description = '10 кОм 0603' + (' 1%' if url == alternative else '')
+        return f'''<h1>Part</h1><div class="item-page_description">{description}</div>
+            <table id="offers"><tr><td class="offer-header-avail">100 шт.</td></tr></table>'''
+
+    def respond(request, timeout):
+        body = json.loads(request.data)
+        if 'tools' not in body:
+            calls.append('assessment')
+            if outcome == 'assessment_error':
+                return assessment('invalid')
+            return assessment({'id': None, 'reason': 'Не указан допуск'})
+        calls.append(body['tools'][0]['type'])
+        if outcome == 'no_web_access':
+            return assessment('invalid')
+        if outcome in ('web_error', 'web_error_with_citation'):
+            sources = [alternative] if outcome == 'web_error_with_citation' else []
+            data = json.load(response([], sources))
+            data['output'][-1]['content'][0]['text'] = '{"offers":['
+            return BytesIO(json.dumps(data).encode())
+        # A search hit must not promote a previously rejected catalog card.
+        return response([dict(url=url, title='Part', match='exact')
+                         for url in (original, alternative)] if outcome == 'found' else [])
+
+    monkeypatch.setattr(cards, 'fetch_html', fetch)
+    monkeypatch.setattr(transport, 'urlopen', respond)
+    part = dict(store=dko.store, name='10k 1% 0603', query='10кОм 1% 0603')
+    reply = client.post('/ai/lookup', headers=headers(), json=part)
+    result = reply.json
+    if outcome == 'no_web_access':
+        assert reply.status_code == 502 and 'не подтвердила веб-поиск' in result['error']
+        return
+    assert reply.status_code == 200
+    if outcome == 'assessment_error':
+        assert result['assessment_failed'] and calls == ['assessment']
+        assert result['api_calls'] == 1
+        return
+    assert calls == ['assessment', 'web_search'] and result['api_calls'] == 2
+    if outcome in ('web_error', 'web_error_with_citation'):
+        assert result['web_search_failed'] and not result.get('assessment_failed')
+        assert result['reason'] == 'Не указан допуск'
+        assert not result['recommended'] and not result.get('suggested')
+        offer, = result['offers']
+        assert offer['url'] == original and offer['verified'] and offer['match'] == 'unknown'
+        retry = client.post('/ai/lookup', headers=headers(), json=part).json
+        assert not retry['cached'] and retry['api_calls'] == 2
+        return
+    if outcome == 'found':
+        assert result['recommended'] == alternative
+        assert not any(o['match'] == 'exact' and o['url'] == original for o in result['offers'])
+    else:
+        assert not result['recommended'] and result['reason'] == 'Не указан допуск'
+        assert result['offers'][0]['url'] == original
+    cached = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert cached['cached'] and cached['api_calls'] == 0
+
+
+def test_electronshik_manual_search_keeps_package_and_value(client, monkeypatch):
+    monkeypatch.setattr(cards, 'fetch_html', lambda *a: b'<html></html>')
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: response([]))
+    part = dict(store=dko.store, name='4.7k 1% 0603', query='4.7кОм 1% 0603')
+    result = client.post('/ai/lookup', headers=headers(), json=part).json
+    assert result['catalog_search'] == '0603 4K7'
+    assert not result['offers'] and not result['recommended']
 
 
 def test_electronshik_card_reads_offers_and_rejects_discontinued():

@@ -1,4 +1,5 @@
 import { StorageValue } from './StorageValue'
+import { emptyStoreMap, Store, STORES } from './chipdip'
 import {
   DEFAULT_EXCEL_COLUMN_KEYS,
   EXCEL_COLUMN_KEYS,
@@ -6,9 +7,17 @@ import {
   REQUIRED_EXCEL_COLUMN_KEYS
 } from './api'
 
+export interface AiSearchSettings {
+  checked: Record<Store, boolean>
+  visible: boolean
+  autoExpand: boolean
+}
+
 export class StorageSettings {
   private _SaveBom: StorageValue<boolean>
   private _SaveFilter: StorageValue<boolean>
+  private _SaveAiSearch = new StorageValue('save_ai_search', false)
+  private _AiSearch = new StorageValue('ai_search_settings', '')
 
   private _Bom: StorageValue<string>
 
@@ -152,6 +161,41 @@ export class StorageSettings {
 
   set SaveFilter(val) {
     this._SaveFilter.Val = val
+  }
+
+  get SaveAiSearch() {
+    return this._SaveAiSearch.Val
+  }
+
+  set SaveAiSearch(val: boolean) {
+    this._SaveAiSearch.Val = val
+    if (!val) this._AiSearch.Clear()
+  }
+
+  get AiSearch(): AiSearchSettings {
+    const settings = {
+      checked: emptyStoreMap(() => true),
+      visible: false,
+      autoExpand: false
+    }
+    if (!this.SaveAiSearch) return settings
+
+    try {
+      const saved = JSON.parse(this._AiSearch.Val || '{}')
+      for (const store of STORES) {
+        const checked = saved?.checked?.[store]
+        if (typeof checked === 'boolean') settings.checked[store] = checked
+      }
+      settings.visible = saved?.visible === true
+      settings.autoExpand = saved?.autoExpand === true
+    } catch {
+      // При повреждении записи оставляем настройки по умолчанию.
+    }
+    return settings
+  }
+
+  set AiSearch(settings: AiSearchSettings) {
+    if (this.SaveAiSearch) this._AiSearch.Val = JSON.stringify(settings)
   }
 
   get Bom() {

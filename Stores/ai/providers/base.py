@@ -5,7 +5,7 @@ from bs4 import BeautifulSoup
 
 
 CHALLENGE = re.compile(
-    r'доступ ограничен|access denied|проверка браузера|captcha|robot check', re.I
+    r'доступ ограничен|access denied|проверка браузера|captcha|robot check|ddos-guard', re.I
 )
 
 NO_STOCK = r'\b(?:нет|не)\s+(?:в\s+наличии|на\s+складе|в\s+продаже)\b'
@@ -147,10 +147,18 @@ class Provider:
     site = ''
     product = None
     query_prompt = None
+    search_hint = ''
+    assessment_hint = ''
+
+    def passive_terms(self, name, expected):
+        return []
 
     def parse_card(self, html, quantity=1):
         """Return fields for this quantity, unchecked on challenges, or None for dead links."""
         raise NotImplementedError
+
+    def search_stock(self, snippet):
+        return 'В наличии (поиск)' if re.search(r'\bв наличии\b', snippet, re.I) else None
 
     def normalize_url(self, raw):
         if not isinstance(raw, str):

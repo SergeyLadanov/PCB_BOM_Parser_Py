@@ -199,6 +199,55 @@ body.modal-open .scrollbar-offset-correction {
   z-index: 1100;
 }
 
+.bom-table {
+  container-type: inline-size;
+
+  // Keep the stripe on the same component when a details row opens.
+  .bom-striped {
+    --bs-table-bg-type: var(--bs-table-striped-bg);
+    --bs-table-color-type: var(--bs-table-striped-color);
+  }
+}
+
+.ai-summary {
+  --bs-btn-color: var(--bs-link-color);
+  --bs-btn-border-color: var(--bs-primary-border-subtle);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  white-space: nowrap;
+
+  &::after {
+    content: '';
+    width: 0.45rem;
+    height: 0.45rem;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-0.1rem) rotate(45deg);
+  }
+
+  &[aria-expanded='true']::after {
+    transform: translateY(0.1rem) rotate(225deg);
+  }
+}
+
+.ai-results {
+  // Keep offers in view when the table is scrolled horizontally.
+  position: sticky;
+  left: 1rem;
+  max-width: calc(100cqi - 2rem);
+  contain: inline-size;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr));
+  gap: 0.75rem;
+
+  .badge {
+    margin-block: 0.25rem;
+    font-size: 0.85em;
+    white-space: normal;
+  }
+}
+
 .bom-list-editor {
   position: relative;
   overflow: hidden;

@@ -90,6 +90,7 @@ function MainContainer() {
 
       srcDataForm.SetSaveBom(Storage.SaveBom)
       srcDataForm.SetSaveFilters(Storage.SaveFilter)
+      srcDataForm.SetSaveAiSearch(Storage.SaveAiSearch)
 
       if (Storage.SaveBom) {
         srcDataForm.SetBomList(Storage.Bom)
@@ -152,6 +153,9 @@ function MainContainer() {
   const OnSaveBomCheckedChanged = (val: boolean) => {
     Storage.SaveBom = val
     Storage.Bom = srcDataForm.BomList
+  }
+  const OnSaveAiSearchCheckedChanged = (val: boolean) => {
+    Storage.SaveAiSearch = val
   }
   const OnSaveFiltersCheckedChanged = (val: boolean) => {
     Storage.SaveFilter = val
@@ -433,6 +437,7 @@ function MainContainer() {
         OnBomListTextInput={OnBomListTextInput}
         OnSaveBomCheckedChanged={OnSaveBomCheckedChanged}
         OnSaveFiltersCheckedChanged={OnSaveFiltersCheckedChanged}
+        OnSaveAiSearchCheckedChanged={OnSaveAiSearchCheckedChanged}
         OnSkipCapDielCheckedChanged={OnSkipCapDielCheckedChanged}
         OnSkipCapTolCheckedChanged={OnSkipCapTolCheckedChanged}
         OnSkipCapVoltCheckedChanged={OnSkipCapVoltCheckedChanged}
@@ -466,6 +471,7 @@ function MainContainer() {
         />
         <ChipdipForm
           key={bomRevision}
+          saveAiSearch={srcDataForm.SaveAiSearch}
           selections={storeOffers}
           setSelection={setStoreSelection}
           parts={tableForm.RowArray.map(row => ({

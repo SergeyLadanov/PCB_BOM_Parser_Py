@@ -28,7 +28,14 @@ HEADERS = {
 
 def fetch(provider, url, timeout):
     """None means not verified, empty bytes means a dead product link."""
-    if not provider.validate_url(url) or _blocked_until.get(provider.site, 0) > time.monotonic():
+    if not provider.validate_url(url):
+        return None
+    return fetch_html(provider.site, url, timeout)
+
+
+def fetch_html(site, url, timeout):
+    """Fetch a validated product URL or a provider-built catalog search."""
+    if _blocked_until.get(site, 0) > time.monotonic():
         return None
     try:
         request = Request(url, headers=HEADERS)
@@ -40,7 +47,7 @@ def fetch(provider, url, timeout):
     except HTTPError as exc:
         exc.close()
         if exc.code in (403, 429):
-            _blocked_until[provider.site] = time.monotonic() + 60
+            _blocked_until[site] = time.monotonic() + 60
         if exc.code in (404, 410) or 300 <= exc.code < 400:
             return b''
     except (HTTPException, OSError, ValueError):
@@ -55,6 +62,14 @@ _UNAVAILABLE = re.compile(
     re.I,
 )
 _PRIORITY = {'in_stock': 0, 'unknown': 1, 'unchecked': 2, 'order': 3, 'short': 4}
+
+
+def check_quantity(offer, quantity):
+    minimum, step = offer.get('min_lot') or 1, offer.get('step') or 1
+    required = minimum + max(0, (quantity - minimum + step - 1) // step) * step
+    offer['required'] = required
+    if offer['available'] is not None and offer['available'] < required:
+        offer['status'] = 'short'
 
 
 def check(provider, offers, quantity, deadline):
@@ -72,11 +87,13 @@ def check(provider, offers, quantity, deadline):
                 continue
             offer['verified'] = False
             offer['status'] = 'unchecked'
+            if fields or _blocked_until.get(provider.site, 0) > time.monotonic():
+                offer['access_limited'] = True
             if re.search(r'под заказ|предзаказ', snippet, re.I):
                 offer['status'] = 'order'
                 offer['stock'] = 'Под заказ (поиск)'
-            elif re.search(r'\bв наличии\b', snippet, re.I):
-                offer['stock'] = 'В наличии (поиск)'
+            else:
+                offer['stock'] = provider.search_stock(snippet)
         else:
             if not fields:
                 continue
@@ -85,11 +102,7 @@ def check(provider, offers, quantity, deadline):
                 continue
             offer.update(fields)
             offer['verified'] = True
-            minimum, step = offer['min_lot'] or 1, offer['step'] or 1
-            required = minimum + max(0, (quantity - minimum + step - 1) // step) * step
-            offer['required'] = required
-            if offer['available'] is not None and offer['available'] < required:
-                offer['status'] = 'short'
+            check_quantity(offer, quantity)
         result.append(offer)
     return result
 
@@ -100,6 +113,7 @@ def shortlist(offers):
         return (
             item['match'] != 'exact',
             _PRIORITY[item['status']],
+            bool(item.get('aggregate')),
             item.get('available') is None,
             'В наличии' not in stock,
         )

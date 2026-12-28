@@ -13,15 +13,23 @@ import {
   Store,
   SearchJob,
   lookup,
+  lookupError,
   Lookup,
   Offer,
   Part
 } from '../ts/chipdip'
 import { AuthStorage, subscribeAuth } from '../ts/auth'
+import { StorageSettings } from '../ts/StorageSettings'
 
-import ChipdipCell from './ChipdipCell'
+import ChipdipCell, { AiSummary } from './ChipdipCell'
 
-export type RenderAi = (index: number, onVisit: () => void) => React.ReactNode
+export type RenderAi = (
+  index: number,
+  onVisit: () => void
+) => {
+  cell: React.ReactNode
+  details: React.ReactNode
+}
 
 interface Props {
   parts: Part[]
@@ -30,16 +38,13 @@ interface Props {
 }
 
 interface SearchProps extends Props {
+  saveAiSearch: boolean
   children: (render?: RenderAi) => React.ReactNode
 }
 
 const stores = STORES
 const labels = STORE_LABELS
 const emptyResults = emptyStoreMap<Record<number, Lookup>>(() => ({}))
-const initialChecked = STORES.reduce(
-  (state, store) => ({ ...state, [store]: true }),
-  {} as Record<Store, boolean>
-)
 const initial = { done: 0, total: 0, failed: 0, calls: 0, cached: 0, found: 0 }
 
 function Spinner() {
@@ -55,11 +60,19 @@ export default function ChipdipForm({
   parts,
   selections,
   setSelection,
+  saveAiSearch,
   children
 }: SearchProps) {
   const [status, setStatus] = useState<AiStatus | null>(null)
-  const [checked, setChecked] = useState<Record<Store, boolean>>(initialChecked)
-  const [visible, setVisible] = useState(false)
+  const storage = useMemo(() => new StorageSettings(), [])
+  const [defaults] = useState(() => storage.AiSearch)
+  const [checked, setChecked] = useState(defaults.checked)
+  const [visible, setVisible] = useState(defaults.visible)
+  const [autoExpand, setAutoExpand] = useState(defaults.autoExpand)
+  useEffect(() => {
+    if (saveAiSearch) storage.AiSearch = { checked, visible, autoExpand }
+  }, [storage, saveAiSearch, checked, visible, autoExpand])
+  const [rowOverrides, setRowOverrides] = useState(new Map<number, boolean>())
   const [results, setResults] =
     useState<Record<Store, Record<number, Lookup>>>(emptyResults)
   const [notice, setNotice] = useState('')
@@ -101,6 +114,8 @@ export default function ChipdipForm({
     const unsubscribe = subscribeAuth(() => {
       stop()
       setResults(emptyResults)
+      setAutoExpand(storage.AiSearch.autoExpand)
+      setRowOverrides(new Map())
       setStats(initial)
       setNotice('')
     })
@@ -108,7 +123,7 @@ export default function ChipdipForm({
       unsubscribe()
       controller.current?.abort()
     }
-  }, [])
+  }, [storage])
   const choices = selections
   const setters = stores.reduce(
     (map, store) => ({
@@ -129,6 +144,12 @@ export default function ChipdipForm({
   )
   const pending = active ? [] : searchQueue(parts, enabled, results, choices)
   const busy = !!active
+  const toggleAll = () => {
+    if (!autoExpand) setVisible(true)
+    setAutoExpand(!autoExpand)
+    setRowOverrides(new Map())
+  }
+
   const search = async (queue: SearchJob[], refresh = false) => {
     if (controller.current || !queue.length) return
     const task = new AbortController()
@@ -191,7 +212,7 @@ export default function ChipdipForm({
           done: s.done + completed.length,
           found: s.found + matches,
           cached: s.cached + Number(!!result.cached),
-          failed: s.failed + Number(!!result.answerError)
+          failed: s.failed + Number(!!lookupError(result))
         }))
       })
       if (!task.signal.aborted) setNotice('Поиск завершён')
@@ -221,18 +242,27 @@ export default function ChipdipForm({
     const missing = enabled.filter(
       store => !results[store][id] && !choices[store][id]
     )
-    const hasResult = stores.some(
-      store => results[store][id] || choices[store][id]
+    const entries = stores
+      .map(store => ({
+        store,
+        result: results[store][id],
+        chosen: choices[store][id]
+      }))
+      .filter(({ result, chosen }) => result || chosen)
+    const hasCards = entries.some(
+      ({ result, chosen }) => result?.offers.length || chosen
     )
-    return (
-      <>
-        {stores.map(store => {
-          const result = results[store][id]
-          const chosen = choices[store][id]
-          if (!result && !chosen) return null
-          return (
-            <div key={store} className="mb-2">
-              <strong className="small">{labels[store]}</strong>
+    const open =
+      entries.length > 0 && (rowOverrides.get(id) ?? (autoExpand && hasCards))
+    const toggle = () => {
+      setRowOverrides(previous => new Map(previous).set(id, !open))
+    }
+    return {
+      details: open && (
+        <div className="ai-results">
+          {entries.map(({ store, result, chosen }) => (
+            <div key={store} className="bg-body border rounded p-3">
+              <strong className="d-block mb-2">{labels[store]}</strong>
               <ChipdipCell
                 store={store}
                 part={part}
@@ -253,38 +283,48 @@ export default function ChipdipForm({
                 }}
               />
             </div>
-          )
-        })}
-        {current ? (
-          <span className="small text-nowrap">
-            <Spinner />
-            {current.map(store => labels[store]).join(', ')}…
-          </span>
-        ) : queued.has(id) ? (
-          <span className="small text-body-secondary text-nowrap">
-            В очереди
-          </span>
-        ) : (
-          part.quantity > 0 &&
-          (!hasResult || missing.length > 0) && (
-            <button
-              type="button"
-              className="btn btn-sm btn-outline-primary"
-              disabled={busy || !missing.length}
-              title={
-                missing.map(s => labels[s]).join(', ') ||
-                'Проверьте настройки поиска ИИ'
-              }
-              onClick={() =>
-                search(searchQueue([part], missing, results, choices))
-              }
+          ))}
+        </div>
+      ),
+      cell: (
+        <div className="d-flex flex-column align-items-start gap-1">
+          {entries.length > 0 && (
+            <AiSummary entries={entries} expanded={open} onToggle={toggle} />
+          )}
+          {current ? (
+            <span
+              className="small"
+              title={current.map(store => labels[store]).join(', ')}
             >
-              Найти
-            </button>
-          )
-        )}
-      </>
-    )
+              <Spinner />
+              Поиск… ({current.length})
+            </span>
+          ) : queued.has(id) ? (
+            <span className="small text-body-secondary text-nowrap">
+              В очереди
+            </span>
+          ) : (
+            part.quantity > 0 &&
+            (!entries.length || missing.length > 0) && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary"
+                disabled={busy || !missing.length}
+                title={
+                  missing.map(s => labels[s]).join(', ') ||
+                  'Проверьте настройки поиска ИИ'
+                }
+                onClick={() =>
+                  search(searchQueue([part], missing, results, choices))
+                }
+              >
+                Найти
+              </button>
+            )
+          )}
+        </div>
+      )
+    }
   }
   return (
     <>
@@ -336,7 +376,7 @@ export default function ChipdipForm({
                   ? 'Введите API-ключ и каталог в меню «Войти» или задайте ключ на сервере.'
                   : !enabled.length
                     ? 'Выберите магазин для поиска.'
-                    : 'В Yandex AI Studio передаются наименование, параметры и количество. Для оценки позиций Элитана отдельным запросом отправляются их названия и описания. Модель и веб-поиск могут тарифицироваться отдельно. Проверьте цены и наличие по ссылкам.'}
+                    : 'В Yandex AI Studio передаются наименование, параметры и количество. Для оценки позиций Элитана и Электронщика передаются названия и описания из каталога. Модель и веб-поиск могут тарифицироваться отдельно. Проверьте цены и наличие по ссылкам.'}
           </div>
           <div className="d-flex flex-wrap gap-2 align-items-center">
             <button
@@ -365,6 +405,18 @@ export default function ChipdipForm({
                   : 'Нет новых позиций'}
               </span>
             )}
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary ms-auto"
+              onClick={toggleAll}
+              title={
+                autoExpand
+                  ? 'Свернуть строки и отключить автоматическое раскрытие'
+                  : 'Раскрыть найденные карточки и автоматически открывать новые'
+              }
+            >
+              {autoExpand ? 'Скрыть все карточки' : 'Открыть все карточки'}
+            </button>
           </div>
           {busy && (
             <div className="progress my-2" style={{ height: 6 }}>

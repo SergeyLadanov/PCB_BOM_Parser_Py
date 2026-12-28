@@ -51,6 +51,7 @@ interface FormData {
   SkipCapVoltage: boolean
   SaveBom: boolean
   SaveFilters: boolean
+  SaveAiSearch: boolean
 }
 
 interface FormController extends FormData {
@@ -66,6 +67,7 @@ interface FormController extends FormData {
   SetSkipCapVoltage: (value: boolean) => void
   SetSaveBom: (value: boolean) => void
   SetSaveFilters: (value: boolean) => void
+  SetSaveAiSearch: (value: boolean) => void
 }
 
 interface FormProps {
@@ -75,6 +77,7 @@ interface FormProps {
   OnBomListTextInput?: (value: string) => void
   OnSaveBomCheckedChanged?: (value: boolean) => void
   OnSaveFiltersCheckedChanged?: (value: boolean) => void
+  OnSaveAiSearchCheckedChanged?: (value: boolean) => void
 
   OnSkipResTolCheckedChanged?: (value: boolean) => void
   OnSkipResPwrCheckedChanged?: (value: boolean) => void
@@ -100,7 +103,8 @@ export function useSourceDataForm(): FormController {
     SkipCapDiel: false,
     SkipCapVoltage: false,
     SaveBom: false,
-    SaveFilters: false
+    SaveFilters: false,
+    SaveAiSearch: false
   })
 
   const Form: FormController = {
@@ -128,7 +132,9 @@ export function useSourceDataForm(): FormController {
     SetSaveBom: (value: boolean) =>
       setFormData(prev => ({ ...prev, SaveBom: value })),
     SetSaveFilters: (value: boolean) =>
-      setFormData(prev => ({ ...prev, SaveFilters: value }))
+      setFormData(prev => ({ ...prev, SaveFilters: value })),
+    SetSaveAiSearch: (value: boolean) =>
+      setFormData(prev => ({ ...prev, SaveAiSearch: value }))
   }
 
   return Form
@@ -140,6 +146,7 @@ function SourceDataForm({
   OnBomListTextInput,
   OnSaveBomCheckedChanged,
   OnSaveFiltersCheckedChanged,
+  OnSaveAiSearchCheckedChanged,
   OnSkipResTolCheckedChanged,
   OnSkipResPwrCheckedChanged,
   OnSkipCapTolCheckedChanged,
@@ -303,6 +310,13 @@ function SourceDataForm({
     if (OnSaveFiltersCheckedChanged) {
       OnSaveFiltersCheckedChanged(event.target.checked)
     }
+  }
+
+  const OnSaveAiSearchChanged = (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    form.SetSaveAiSearch(event.target.checked)
+    OnSaveAiSearchCheckedChanged?.(event.target.checked)
   }
 
   const HandleButtonClickedCallback = (
@@ -472,7 +486,7 @@ function SourceDataForm({
                 <hr className="mt-1 mb-1" />
                 <p className="h5">Настройки сохранения данных</p>
 
-                <div className="col-md-5">
+                <div className="col-xl-4">
                   <div className="form-check">
                     <input
                       className="form-check-input"
@@ -488,7 +502,7 @@ function SourceDataForm({
                   </div>
                 </div>
 
-                <div className="col-md-5">
+                <div className="col-xl-4">
                   <div className="form-check">
                     <input
                       className="form-check-input"
@@ -499,7 +513,25 @@ function SourceDataForm({
                       onChange={OnSaveFiltersChanged}
                     />
                     <label className="form-check-label" htmlFor="save_filters">
-                      Запоминать настройки корреции
+                      Запоминать настройки коррекции
+                    </label>
+                  </div>
+                </div>
+
+                <div className="col-xl-4">
+                  <div className="form-check">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      checked={form.SaveAiSearch}
+                      id="save_ai_search"
+                      onChange={OnSaveAiSearchChanged}
+                    />
+                    <label
+                      className="form-check-label"
+                      htmlFor="save_ai_search"
+                    >
+                      Запоминать настройки поиска ИИ
                     </label>
                   </div>
                 </div>

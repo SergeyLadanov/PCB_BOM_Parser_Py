@@ -156,7 +156,7 @@ test('shared failure aborts other stores and stops pending rows', async () => {
   assert.equal(started, 10)
 })
 
-function renderCell(store, result, props = {}) {
+function renderComponent(name, props) {
   const React = require('react')
   const { renderToStaticMarkup } = require('react-dom/server')
   const cell = {}
@@ -175,15 +175,85 @@ function renderCell(store, result, props = {}) {
       }
     }).outputText
   )(cell, name => (name === '../ts/chipdip' ? api : require(name)))
-  return renderToStaticMarkup(
-    React.createElement(cell.default, {
-      store,
-      part: parts[0],
-      result,
-      ...props
-    })
-  ).split('<details')[0]
+  return renderToStaticMarkup(React.createElement(cell[name], props))
 }
+
+function renderCell(store, result, props = {}) {
+  return renderComponent('default', {
+    store,
+    part: parts[0],
+    result,
+    ...props
+  }).split('<details')[0]
+}
+
+test('collapsed AI results count all offers without rendering store cards', () => {
+  const html = renderComponent('AiSummary', {
+    expanded: false,
+    entries: [
+      { store: 'chipdip', result: { offers: [offer] }, chosen: offer },
+      { store: 'elitan', result: { offers: [offer, offer] } },
+      { store: 'platan', result: { offers: [] } }
+    ]
+  })
+  assert.match(html, /aria-expanded="false"/)
+  assert.match(html, /Карточки · 3/)
+  assert.match(html, /Выбрано: 1/)
+  assert.doesNotMatch(html, /STM32|<a |<input/)
+})
+
+test('a match in another store does not validate a manual selection', () => {
+  const other = { ...offer, url: 'other', verified: false }
+  const entries = [
+    {
+      store: 'chipdip',
+      result: { offers: [offer], recommended: url, match: 'exact' }
+    },
+    { store: 'elitan', result: { offers: [other] } }
+  ]
+  assert.match(renderComponent('AiSummary', { entries }), /Точное совпадение/)
+  entries[1].chosen = other
+  const html = renderComponent('AiSummary', { entries })
+  assert.doesNotMatch(html, /Точное совпадение/)
+  assert.match(html, /Проверьте выбор/)
+})
+
+test('collapsed summary warns when refreshed stock cannot confirm the selection', () => {
+  const chosen = { ...offer, verified: true, status: 'in_stock', available: 10 }
+  const summary = fields =>
+    renderComponent('AiSummary', {
+      expanded: false,
+      entries: [
+        {
+          store: 'elitan',
+          chosen,
+          result: { offers: [{ ...chosen, ...fields }] }
+        }
+      ]
+    })
+  assert.doesNotMatch(summary({}), /Проверьте выбор/)
+  for (const fields of [
+    { status: 'short', required: 20 },
+    { status: 'order' },
+    { status: 'unknown' },
+    { available: null },
+    { aggregate: true }
+  ])
+    assert.match(summary(fields), /Проверьте выбор/)
+})
+
+test('AI summary distinguishes empty, manual, stale and failed searches', () => {
+  const summary = (fields, chosen) =>
+    renderComponent('AiSummary', {
+      expanded: true,
+      entries: [{ store: 'chipdip', result: { offers: [], ...fields }, chosen }]
+    })
+  assert.match(summary({}), /Нет карточек/)
+  assert.match(summary({ manual_titles: ['item'] }), /Поиск по названию/)
+  assert.match(summary({ stale: true }, offer), /Обновите условия/)
+  assert.match(summary({ answerError: 'error' }), /Ошибка поиска/)
+  assert.match(summary({}, offer), /Проверьте выбор/)
+})
 
 test('quantity changes queue the whole affected group, including chosen links', () => {
   const rows = [
@@ -316,6 +386,64 @@ test('Elitan shows the assessment beside the offer outside details', () => {
     render({ assessment_failed: true }),
     /Не удалось получить оценку ИИ/
   )
+})
+
+test('catalog failures show a warning and retry while keeping manual offers', () => {
+  for (const [store, fields, warning] of [
+    ['elitan', { assessment_failed: true }, /Не удалось получить оценку ИИ/],
+    [
+      'dko_electronshik',
+      { assessment_failed: true },
+      /Не удалось получить оценку ИИ/
+    ],
+    [
+      'dko_electronshik',
+      { web_search_failed: true },
+      /Не удалось выполнить дополнительный веб-поиск/
+    ]
+  ]) {
+    const result = { offers: [offer], ...fields }
+    const summary = renderComponent('AiSummary', {
+      expanded: false,
+      entries: [{ store, result }]
+    })
+    assert.match(summary, /Ошибка поиска/)
+    const html = renderComponent('default', {
+      store,
+      result,
+      part: parts[0],
+      onSearch: () => {}
+    })
+    const visible = html.replace(/<details[\s\S]*?<\/details>/g, '')
+    assert.match(visible, warning)
+    assert.match(visible, /Повторить/)
+    assert.doesNotMatch(visible, /ИИ не подтвердил совпадение/)
+    assert.match(visible, /type="checkbox"/)
+    assert.equal(html.match(/Повторить/g).length, 1)
+  }
+})
+
+test('Elitan distinguishes a single warehouse from the catalog total', () => {
+  const item = {
+    ...offer,
+    verified: true,
+    match: 'exact',
+    status: 'in_stock',
+    stock: 'На складе 20 шт.',
+    available: 20,
+    required: 5
+  }
+  const result = { offers: [item], recommended: url, match: 'exact' }
+  const html = renderCell('elitan', result)
+  assert.match(html, /Проверено по прайсу/)
+  assert.match(html, /достаточно для 5 шт/)
+  assert.match(html, /На складе 20 шт/)
+  const total = { ...item, aggregate: true, stock: 'Всего по прайсу 20 шт.' }
+  const aggregate = { ...result, offers: [total] }
+  const manual = renderCell('elitan', aggregate)
+  assert.match(manual, /уточните партию и склад/)
+  assert.doesNotMatch(manual, /достаточно для/)
+  assert.deepEqual(api.advisedOffers(parts, { 1: aggregate }, {}), {})
 })
 
 test('AI advice fills only rows without a manual choice', () => {

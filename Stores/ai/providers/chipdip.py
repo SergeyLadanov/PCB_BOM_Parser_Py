@@ -1,7 +1,7 @@
 """Chip i Dip adapter."""
 import re
 
-from .base import Provider, is_challenge, parse_html
+from .base import NO_STOCK, Provider, is_challenge, parse_html
 
 
 class ChipdipProvider(Provider):
@@ -9,7 +9,7 @@ class ChipdipProvider(Provider):
     site = 'chipdip.ru'
     product = re.compile(r'https://(?:www\.)?chipdip\.ru/(product0?/[\w+-][\w+.-]*)/*')
 
-    def parse_card(self, html):
+    def parse_card(self, html, quantity=1):
         soup = parse_html(html)
         if is_challenge(soup):
             return {'status': 'unchecked'}
@@ -32,7 +32,7 @@ class ChipdipProvider(Provider):
         tag = ordering.select_one('[itemprop="availability"]')
         state = (tag.get('href') or tag.get('content') or '').split('/')[-1] if tag else ''
         if state in ('OutOfStock', 'Discontinued', 'SoldOut') or re.search(
-            r'нет в наличии|нет на складе|отсутствует|снят[ао]? с (?:продажи|производства)'
+            NO_STOCK + r'|отсутствует|снят[ао]? с (?:продажи|производства)'
             r'|распродан|закончился|недоступен|не поставляется|наличие\s*:\s*нет'
             r'|(?:в наличии|на складе|наличие)\s*[:–-]?\s*0\b',
             title + ' ' + text, re.I

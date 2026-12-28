@@ -4,6 +4,8 @@ import {
   AiStatus,
   aiStatus,
   emptyStoreMap,
+  invalidateQuantities,
+  retryGroup,
   searchQueue,
   runSearchQueue,
   STORE_LABELS,
@@ -67,6 +69,7 @@ export default function ChipdipForm({
   const controller = useRef<AbortController>()
   const auth = useMemo(() => new AuthStorage(), [])
   const hasParts = parts.length > 0
+  const previousParts = useRef(parts)
   const tableKey = JSON.stringify(parts.map(p => [p.id, p.quantity]))
   useEffect(() => {
     if (hasParts)
@@ -84,6 +87,15 @@ export default function ChipdipForm({
   }
   useEffect(() => {
     if (controller.current) stop()
+    else setNotice('')
+    const previous = previousParts.current
+    previousParts.current = parts
+    if (previous !== parts) {
+      setResults(prev =>
+        invalidateQuantities(previous, parts, prev, selections)
+      )
+      setStats(initial)
+    }
   }, [tableKey])
   useEffect(() => {
     const unsubscribe = subscribeAuth(() => {
@@ -198,6 +210,14 @@ export default function ChipdipForm({
     const part = parts[index]
     const id = part.id
     const current = active?.get(id)
+    const refresh = (store: Store) => {
+      const jobs = results[store][id]?.stale
+        ? pending.filter(
+            job => job.store === store && job.group.some(p => p.id === id)
+          )
+        : [{ store, group: retryGroup(parts, part, results[store]) }]
+      return search(jobs, true)
+    }
     const missing = enabled.filter(
       store => !results[store][id] && !choices[store][id]
     )
@@ -222,7 +242,7 @@ export default function ChipdipForm({
                 onVisit={onVisit}
                 onSearch={
                   enabled.includes(store) && part.quantity > 0
-                    ? () => search([{ store, group: [part] }], true)
+                    ? () => refresh(store)
                     : undefined
                 }
                 onSelect={offer => {

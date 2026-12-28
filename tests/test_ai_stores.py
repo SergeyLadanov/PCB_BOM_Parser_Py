@@ -1,10 +1,9 @@
-import json
 from io import BytesIO
 
 import pytest
 
 from Stores.ai import cards, service, transport
-from Stores.ai.providers.base import is_challenge, parse_html, price_of
+from Stores.ai.providers.base import is_challenge, number_of, parse_html, price_of, stock_count
 from Stores.ai.providers.dko import provider as dko
 from Stores.ai.providers.platan import provider as platan
 from Stores.ai.providers.promelec import provider as promelec
@@ -37,6 +36,7 @@ def client(monkeypatch):
 
 @pytest.mark.parametrize('provider, url', [
     (platan, 'https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410'),
+    (platan, 'https://www.platan.ru/cgi-bin/qwery.pl/id=ps2017440366'),
     (promelec, 'https://www.promelec.ru/product/388006/'),
     (dko, 'https://www.electronshik.ru/item/ST/STM32H743ZIT6'),
 ])
@@ -53,10 +53,48 @@ def test_new_store_urls_are_normalized_and_limited(provider, url):
         assert not provider.validate_url(bad)
 
 
+@pytest.mark.parametrize('product_id', ['ps', 'ps0', 'ps01', 'psps123', 'abc123', 'ps123a'])
+def test_platan_rejects_invalid_prefixed_ids(product_id):
+    url = 'https://www.platan.ru/cgi-bin/qwery.pl/id=' + product_id
+    assert not platan.validate_url(url)
+    assert platan.normalize_url(url) is None
+
+
 def test_promelec_adds_the_canonical_trailing_slash():
     assert promelec.normalize_url('https://www.promelec.ru/product/388006') == (
         'https://www.promelec.ru/product/388006/'
     )
+
+
+@pytest.mark.parametrize('path', [
+    '../STM32H743ZIT6', 'ST/.', 'ST/../', '%2e%2E/STM32H743ZIT6',
+    'ST/.%2e', r'ST\other/STM32H743ZIT6',
+])
+def test_electronshik_rejects_non_product_paths(path):
+    url = 'https://www.electronshik.ru/item/' + path
+    assert dko.normalize_url(url) is None
+    assert not dko.validate_url(url)
+
+
+def test_electronshik_keeps_dots_inside_product_numbers():
+    url = 'https://www.electronshik.ru/item/ST/LD1117S3.3TR'
+    assert dko.normalize_url(url + '/?from=search') == url
+    assert dko.validate_url(url)
+
+
+@pytest.mark.parametrize('label, term', [
+    ('Срок', '2 дня'), ('Поставка', '1 рабочий день'),
+    ('Срок поставки', '3–5 рабочих дней'), ('Поставка', '12.01.2027'),
+    ('Поставка', '20 января'), ('Срок', 'до 3 мая 2027'),
+])
+def test_platan_delivery_stops_before_stock_and_prices(label, term):
+    html = f'''<h1>{MPN}</h1><div itemprop="offers">
+      <link itemprop="availability" href="https://schema.org/InStock">
+      <p>{label}: <b>{term} (после оплаты со склада в Москве)</b></p>
+      <div>Остаток: 20 шт</div><div>от 10 - 2 руб. от 1 - 4 руб.</div>
+    </div>'''
+    card = platan.parse_card(html, 5)
+    assert (card['delivery'], card['available'], card['price']) == (term, 20, 4)
 
 
 def test_platan_card_reads_stock_and_minimum():
@@ -71,9 +109,30 @@ def test_platan_card_reads_stock_and_minimum():
     assert card['title'] == 'STM32H743ZIT6, МК'
     assert (card['status'], card['available'], card['min_lot']) == ('in_stock', 1144, 5)
     assert card['price'] == 1001.28
+    assert card['price_from'] is True
 
 
-def test_promelec_card_reads_the_first_warehouse():
+@pytest.mark.parametrize('quantity, minimum, expected', [
+    (1, 1, 1063.51),
+    (7, 1, 1063.51),
+    (8, 1, 1011.95),
+    (2, 8, 1011.95),
+    (20, 1, 989.21),
+])
+def test_platan_price_for_order_quantity(quantity, minimum, expected):
+    html = f'''<h1>{MPN}</h1><div itemprop="offers">
+      <meta itemprop="price" content="989.21">
+      <link itemprop="availability" href="http://schema.org/InStock">
+      <table><tr><td class="text-monospace lead">
+        от 16 - 989.21 руб.<br>от 8 – 1&nbsp;011,95 руб.<br>от 1 - 1063.51 руб.
+      </td></tr></table><input name="min" value="{minimum}">
+    </div>'''
+    card = platan.parse_card(html, quantity)
+    assert card['price'] == expected
+    assert card['price_from'] is False
+
+
+def test_promelec_card_prefers_stock_to_delivery():
     html = '''<h1>STM32H743ZIT6, МК</h1>
     <ul class="table-popup-list">
       <li class="table-popup-list__item">
@@ -110,6 +169,240 @@ def test_promelec_order_warehouse_keeps_the_term():
     assert (card['status'], card['available'], card['delivery']) == ('order', 831, '7 дней')
 
 
+def warehouse(term, stock, minimum=1, prices=''):
+    return f'''<li class="table-popup-list__item">
+      {prices}
+      <div class="col-table_3"><span class="table-list__counter">{term}</span></div>
+      <div class="col-table_4"><span class="table-list__counter">{stock}</span></div>
+      <div class="jsMinAmount" data-amount="{minimum}">Минимум:</div>
+    </li>'''
+
+
+def lookup_card(client, monkeypatch, store, url, html, quantity):
+    offer = {'title': MPN, 'url': url, 'match': 'exact'}
+    monkeypatch.setattr(transport, 'urlopen', lambda *a, **kw: response([offer]))
+    monkeypatch.setattr(cards, 'fetch', lambda *args: html)
+    result = client.post('/ai/lookup', headers=headers(), json={
+        'store': store, 'name': MPN, 'query': MPN, 'quantity': quantity,
+    })
+    assert result.status_code == 200
+    return result.json
+
+
+def test_platan_prefixed_card_with_delivery_date(client, monkeypatch):
+    url = 'https://www.platan.ru/cgi-bin/qwery.pl/id=ps2017440366'
+    html = f'''<h1 itemprop="name">{MPN}</h1><div itemprop="offers">
+      <link itemprop="availability" href="http://schema.org/InStock">
+      <table><tr><td>Наличие: <i></i>&nbsp;5000 шт</td></tr>
+      <tr><td><b>Поставка:</b> <span>20&nbsp;января (после оплаты со склада в Москве)</span></td></tr>
+      <tr><td>от 5000 - 6.47 руб.<br>от 2500 - 6.81 руб.</td></tr></table>
+      <input name="min" value="2500">
+    </div>'''
+    body = lookup_card(client, monkeypatch, 'platan', url, html.encode('cp1251'), 2500)
+    assert body['recommended'] == url
+    offer, = body['offers']
+    assert (offer['delivery'], offer['price'], offer['required']) == ('20 января', 6.81, 2500)
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('Поставка: под заказ', 'Под заказ'), ('Предзаказ', 'Предзаказ'),
+    ('Нет на складе', None), ('В наличии: нет', None),
+    ('Не в наличии', None),
+])
+def test_platan_text_overrides_instock(client, monkeypatch, text, expected):
+    html = f'''<h1>{MPN}</h1><div itemprop="offers">
+      <link itemprop="availability" href="https://schema.org/InStock">
+      <p>Остаток: 20 шт.</p><p>{text}</p>
+    </div>'''
+    body = lookup_card(client, monkeypatch, 'platan',
+                       'https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410', html, 5)
+    assert body['recommended'] is None
+    if expected is None:
+        assert body['offers'] == []
+    else:
+        offer, = body['offers']
+        assert (offer['status'], offer['stock'], offer['available']) == ('order', expected, None)
+
+
+def test_platan_unavailable_title_overrides_offer_block(client, monkeypatch):
+    html = f'''<h1>{MPN} (не поставляется)</h1><div itemprop="offers">
+      <link itemprop="availability" href="https://schema.org/InStock">
+      Остаток: 20 шт.
+    </div>'''
+    body = lookup_card(client, monkeypatch, 'platan',
+                       'https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410', html, 5)
+    assert body['offers'] == []
+    assert body['recommended'] is None
+
+
+@pytest.mark.parametrize('store', ['promelec', 'dko_electronshik'])
+@pytest.mark.parametrize('term', [
+    'Не в наличии', 'НЕ на складе', 'Не в продаже', 'В наличии сейчас нет',
+])
+def test_negative_stock_label_overrides_positive_quantity(client, monkeypatch, store, term):
+    if store == 'promelec':
+        url = 'https://www.promelec.ru/product/388006/'
+        html = f'<h1>{MPN}</h1><ul class="table-popup-list">{warehouse(term, "20 шт")}</ul>'
+    else:
+        url = 'https://www.electronshik.ru/item/ST/STM32H743ZIT6'
+        html = f'''<h1>{MPN}</h1><table id="offers"><tr>
+          <td class="offer-header-avail">20 шт</td>
+          <td class="offer-header-dt">{term}</td>
+        </tr></table>'''
+    body = lookup_card(client, monkeypatch, store, url, html, 5)
+    assert body['recommended'] is None
+    assert body['offers'] == []
+
+
+@pytest.mark.parametrize('schema, status', [
+    ('PreOrder', 'order'), ('BackOrder', 'order'), ('OutOfStock', None), ('SoldOut', None),
+])
+def test_platan_schema_overrides_stock_count(schema, status):
+    html = f'''<h1>{MPN}</h1><div itemprop="offers">
+      <meta itemprop="availability" content="https://schema.org/{schema}">
+      Остаток: 20 шт.
+    </div>'''
+    card = platan.parse_card(html, 5)
+    assert (card and card['status']) == status
+
+
+@pytest.mark.parametrize('stock', [
+    '&lt; 5 шт.', 'менее 5 шт.', 'Осталось менее 5 шт.', 'до 5 шт.', '3–5 шт.', '≤ 5 шт.',
+])
+@pytest.mark.parametrize('store', ['promelec', 'dko_electronshik'])
+def test_stock_bounds_are_not_exact_counts(client, monkeypatch, store, stock):
+    if store == 'promelec':
+        url = 'https://www.promelec.ru/product/388006/'
+        rows = warehouse('В наличии', stock)
+        html = f'<h1>{MPN}</h1><ul class="table-popup-list">{rows}</ul>'
+    else:
+        url = 'https://www.electronshik.ru/item/ST/STM32H743ZIT6'
+        html = f'''<h1>{MPN}</h1><table id="offers"><tr>
+          <td class="offer-header-avail" data-amount="5">{stock}</td>
+        </tr></table>'''
+    body = lookup_card(client, monkeypatch, store, url, html, 5)
+    assert body['recommended'] is None
+    offer, = body['offers']
+    assert (offer['status'], offer['available'], offer['stock']) == ('unknown', None, None)
+
+
+@pytest.mark.parametrize('quantity, status, available, delivery, price', [
+    (1, 'in_stock', 1144, None, None),
+    (1500, 'order', 4939, '25 дней', 777.03),
+    (7000, 'short', 4939, '25 дней', 777.03),
+])
+def test_promelec_lookup_uses_one_warehouse_for_whole_order(
+    client, monkeypatch, quantity, status, available, delivery, price
+):
+    prices = '''<div class="col-table_1">
+      <span data-index="1" data-min-qty="9">9+</span>
+      <span data-index="2" data-min-qty="629">629+</span>
+    </div><div class="col-table_2">
+      <span class="table-list__total-price" data-index-price="1">966,03 ₽</span>
+      <span class="table-list__total-price" data-index-price="2">777,03 ₽</span>
+    </div>'''
+    html = f'''<h1>{MPN}</h1><ul class="table-popup-list">
+      {warehouse('Нет в наличии', '—')}
+      {warehouse('В наличии', '1 144 шт')}
+      {warehouse('7 дней', '833 шт', 2)}
+      {warehouse('25 дней', '4 939 шт', 9, prices)}
+    </ul>'''
+    body = lookup_card(client, monkeypatch, 'promelec',
+                       'https://www.promelec.ru/product/388006/', html, quantity)
+    offer, = body['offers']
+    assert (offer['status'], offer['available'], offer['delivery']) == (status, available, delivery)
+    assert offer['price'] == price
+    assert bool(body['recommended']) == (status == 'in_stock')
+
+
+@pytest.mark.parametrize('element, attrs', [
+    ('section', 'aria-hidden="true"'), ('ul', 'hidden'), ('li', 'style="display:none"'),
+])
+def test_promelec_ignores_hidden_warehouses(client, monkeypatch, element, attrs):
+    hidden = f'''<section><ul class="table-popup-list">
+        {warehouse('В наличии', '20 шт')}
+    </ul></section>'''
+    hidden = hidden.replace('<' + element, f'<{element} {attrs}')
+    html = f'''<h1>{MPN}</h1>
+      <ul class="table-popup-list">{warehouse('В наличии', '2 шт')}</ul>
+      {hidden}'''
+    body = lookup_card(client, monkeypatch, 'promelec',
+                       'https://www.promelec.ru/product/388006/', html, 5)
+    offer, = body['offers']
+    assert (offer['status'], offer['available']) == ('short', 2)
+    assert body['recommended'] is None
+
+
+@pytest.mark.parametrize('term', ['Будет в наличии через 7 дней', 'В наличии через неделю'])
+def test_promelec_future_stock_is_not_recommended(client, monkeypatch, term):
+    html = f'<h1>{MPN}</h1><ul class="table-popup-list">{warehouse(term, "20 шт")}</ul>'
+    body = lookup_card(client, monkeypatch, 'promelec',
+                       'https://www.promelec.ru/product/388006/', html, 5)
+    offer, = body['offers']
+    assert (offer['status'], offer['delivery'], offer['stock']) == ('order', term, None)
+    assert body['recommended'] is None
+
+
+def test_promelec_respects_minimum_and_prefers_earlier_delivery():
+    html = f'''<h1>{MPN}</h1><ul class="table-popup-list">
+      {warehouse('В наличии', '10 шт', 20)}
+      {warehouse('2 недели', '100 шт')}
+      {warehouse('9 дней', '50 шт')}
+    </ul>'''
+    assert promelec.parse_card(html, 5)['delivery'] == '9 дней'
+
+
+@pytest.mark.parametrize('term', ['1 рабочий день', '2 рабочих дня', '3 раб. дня', '5 дней'])
+def test_promelec_prefers_shorter_delivery(term):
+    html = f'''<h1>{MPN}</h1><ul class="table-popup-list">
+      {warehouse('1 неделя', '50 шт')}
+      {warehouse(term, '15 шт')}
+    </ul>'''
+    assert promelec.parse_card(html, 5)['delivery'] == term
+
+
+def test_promelec_compares_upper_bound_of_delivery_range():
+    html = f'''<h1>{MPN}</h1><ul class="table-popup-list">
+      {warehouse('1–2 недели', '50 шт')}
+      {warehouse('10 дней', '15 шт')}
+    </ul>'''
+    assert promelec.parse_card(html, 5)['delivery'] == '10 дней'
+
+
+def test_promelec_header_is_never_a_warehouse():
+    header = '''<li class="table-popup-list__item"><div class="col-table_4">
+      <span class="table-list__counter table-list__item_title">Остаток</span>
+    </div></li>'''
+    html = f'<h1>{MPN}</h1><ul class="table-popup-list">{header}</ul>'
+    assert promelec.parse_card(html) is None
+    html = html.replace('</ul>', warehouse('В наличии', '3 шт') + '</ul>')
+    assert promelec.parse_card(html, 10)['available'] == 3
+
+
+def test_promelec_minimum_with_attached_unit_blocks_recommendation(client, monkeypatch):
+    html = f'''<h1>{MPN}</h1><ul class="table-popup-list">
+      <li class="table-popup-list__item">
+        <div class="col-table_3"><span class="table-list__counter">В наличии</span></div>
+        <div class="col-table_4"><span class="table-list__counter">20 шт</span></div>
+        <div class="col-table_6">1&nbsp;000шт.</div>
+      </li></ul>'''
+    body = lookup_card(client, monkeypatch, 'promelec',
+                       'https://www.promelec.ru/product/388006/', html, 5)
+    offer, = body['offers']
+    assert (offer['min_lot'], offer['required'], offer['status']) == (1000, 1000, 'short')
+    assert body['recommended'] is None
+
+
+def test_electronshik_zero_stock_heading_overrides_warehouse(client, monkeypatch):
+    html = f'''<h1>{MPN}</h1>
+    <div class="item-page-top-block"><h2>В наличии: 0 шт.</h2></div>
+    <table id="offers"><tr><td class="offer-header-avail">20 шт</td></tr></table>'''
+    body = lookup_card(client, monkeypatch, dko.store,
+                       'https://www.electronshik.ru/item/ST/STM32H743ZIT6', html, 5)
+    assert body['offers'] == []
+    assert body['recommended'] is None
+
+
 def test_electronshik_card_reads_offers_and_rejects_discontinued():
     html = '''<h1 class="item-page_name">
       <span itemprop="name">STM32H743ZIT6</span> / <span itemprop="brand">ST</span>
@@ -128,6 +421,102 @@ def test_electronshik_card_reads_offers_and_rejects_discontinued():
     discontinued = '''<h1 class="item-page_name">STM32F103C8T6 / ST</h1>
     <div class="item-page-top-block"><h2><b>Не поставляется</b></h2></div>'''
     assert dko.parse_card(discontinued) is None
+
+
+@pytest.mark.parametrize('state, term, status', [
+    ('PreOrder', '—', 'order'), ('BackOrder', '10 дней', 'order'),
+    ('InStock', 'Под заказ', 'order'), ('InStock', 'Предзаказ', 'order'),
+    ('InStock', 'Нет в наличии', None), ('SoldOut', '—', None),
+])
+def test_electronshik_status_overrides_quantity(client, monkeypatch, state, term, status):
+    html = f'''<h1>{MPN}</h1>
+    <link itemprop="availability" href="https://schema.org/{state}">
+    <table id="offers"><tr>
+      <td class="offer-header-avail">20 шт</td>
+      <td class="offer-header-dt">{term}</td>
+    </tr></table>'''
+    body = lookup_card(client, monkeypatch, dko.store,
+                       'https://www.electronshik.ru/item/ST/STM32H743ZIT6', html, 5)
+    assert body['recommended'] is None
+    if status is None:
+        assert body['offers'] == []
+    else:
+        offer, = body['offers']
+        assert offer['status'] == status
+        assert 'В наличии' not in (offer['stock'] or '')
+
+
+@pytest.mark.parametrize('element, attrs', [
+    ('tr', 'style="display:none"'), ('tr', 'style="color: red; DISPLAY: none !important"'),
+    ('tbody', 'style="visibility: hidden"'), ('table', 'hidden'), ('td', 'aria-hidden="true"'),
+])
+def test_electronshik_ignores_hidden_stock_and_ancestors(element, attrs):
+    html = f'''<h1>{MPN}</h1><table id="offers"><tbody><tr>
+      <td class="offer-header-avail">20 шт</td>
+    </tr></tbody></table>'''
+    card = dko.parse_card(html.replace('<' + element, f'<{element} {attrs}'))
+    assert (card['status'], card['available']) == ('unknown', None)
+
+
+def test_electronshik_skips_unavailable_rows_and_hidden_text():
+    html = f'''<h1>{MPN}</h1><table id="offers">
+      <tr><td class="offer-header-avail">Нет в наличии</td></tr>
+      <tr><td class="offer-header-avail"><span hidden>900</span>7 шт</td></tr>
+    </table>'''
+    card = dko.parse_card(html)
+    assert (card['status'], card['available']) == ('in_stock', 7)
+
+
+@pytest.mark.parametrize('first', [
+    '<th class="offer-header-avail">Остаток</th>',
+    '<td class="offer-header-avail">0 шт.</td>',
+    '<td class="offer-header-avail">2 шт.</td>',
+    '<td class="offer-header-avail">менее 20 шт.</td>',
+    '<td class="offer-header-avail">20 шт.</td><td class="offer-header-dt">Под заказ</td>',
+])
+def test_electronshik_selects_a_visible_row_covering_the_order(client, monkeypatch, first):
+    url = 'https://www.electronshik.ru/item/ST/STM32H743ZIT6'
+    html = f'''<h1>{MPN}</h1><table id="offers">
+      <tr>{first}</tr>
+      <tr><td class="offer-header-avail">12 шт.</td><td class="offer-header-dt">2 дня</td></tr>
+    </table>'''
+    body = lookup_card(client, monkeypatch, dko.store, url, html, 5)
+    assert body['recommended'] == url
+    offer, = body['offers']
+    assert (offer['status'], offer['available'], offer['delivery']) == ('in_stock', 12, '2 дня')
+
+
+def test_electronshik_does_not_add_stock_across_warehouses(client, monkeypatch):
+    html = f'''<h1>{MPN}</h1><table id="offers">
+      <tr><td class="offer-header-avail">2 шт.</td></tr>
+      <tr><td class="offer-header-avail">4 шт.</td></tr>
+    </table>'''
+    body = lookup_card(client, monkeypatch, dko.store,
+                       'https://www.electronshik.ru/item/ST/STM32H743ZIT6', html, 5)
+    assert body['recommended'] is None
+    offer, = body['offers']
+    assert (offer['status'], offer['available']) == ('short', 4)
+
+
+def test_electronshik_hidden_stock_never_recommended(client, monkeypatch):
+    url = 'https://www.electronshik.ru/item/ST/STM32H743ZIT6'
+    html = f'''<h1 class="item-page_name">{MPN} / ST</h1>
+    <table><tbody id="offers">
+      <tr class="dms_offer element-invisible--seo-friendly">
+        <td class="offer-header-avail">120630 шт</td>
+        <td class="offer-header-dt">—</td>
+      </tr>
+      <tr><td><div class="storage_search">Поиск по складам...</div></td></tr>
+    </tbody></table>'''
+    body = lookup_card(client, monkeypatch, 'dko_electronshik', url, html, 5)
+    offer, = body['offers']
+    assert body['recommended'] is None
+    assert offer['url'] == url
+    assert (offer['status'], offer['stock'], offer['available']) == ('unknown', None, None)
+
+    visible = '<tr><td class="offer-header-avail">7 шт</td></tr>'
+    card = dko.parse_card(html.replace('</tbody>', visible + '</tbody>'))
+    assert (card['status'], card['available']) == ('in_stock', 7)
 
 
 @pytest.mark.parametrize('store, url, html', [
@@ -179,12 +568,13 @@ def test_lookup_supports_new_stores(client, monkeypatch, store, url, html):
     assert body['api_calls'] == 1
 
 
-def test_new_store_urls_are_exported_to_excel(client):
+@pytest.mark.parametrize('platan_id', ['2014989410', 'ps2017440366'])
+def test_new_store_urls_are_exported_to_excel(client, platan_id):
     from openpyxl import load_workbook
     from tests.test_bom_processing import make_json
 
     urls = {
-        'platan': 'https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410',
+        'platan': f'https://www.platan.ru/cgi-bin/qwery.pl/id={platan_id}',
         'promelec': 'https://www.promelec.ru/product/388006/',
         'dko_electronshik': 'https://www.electronshik.ru/item/ST/STM32H743ZIT6',
     }
@@ -201,6 +591,8 @@ def test_new_store_urls_are_exported_to_excel(client):
     for store, url in urls.items():
         bad = dict(data, store_urls={store: [url + '/extra']})
         assert client.post('/download_excel', json=bad).status_code == 400
+    bad = dict(data, store_urls={dko.store: ['https://www.electronshik.ru/item/../X']})
+    assert client.post('/download_excel', json=bad).status_code == 400
 
 
 class _HtmlResponse:
@@ -237,8 +629,24 @@ def test_cards_fetch_sends_a_browser_user_agent(monkeypatch):
 
 def test_price_of_supports_both_decimal_formats():
     assert price_of(parse_html('<span>1 076,48 ₽</span>').span) == 1076.48
+    assert price_of(parse_html('<span>1&nbsp;076,48 ₽</span>').span) == 1076.48
     assert price_of(parse_html('<meta content="1,076.48">').meta) == 1076.48
     assert price_of(parse_html('<span>1001.28</span>').span) == 1001.28
+
+
+def test_number_of_does_not_append_unrelated_counts():
+    assert number_of(parse_html('<span>1&nbsp;144 шт (2 уп.)</span>').span) == 1144
+    assert number_of(parse_html('<span>1 144 357шт.</span>').span) == 1144357
+
+
+@pytest.mark.parametrize('html, expected', [
+    ('<span>В наличии: 1&nbsp;144 шт. (2 уп.)</span>', 1144),
+    ('<span>7шт.</span>', 7),
+    ('<span data-amount="15"></span>', 15),
+    ('<span>Осталось 0 шт.</span>', 0),
+])
+def test_stock_count_accepts_exact_quantities(html, expected):
+    assert stock_count(parse_html(html).span) == expected
 
 
 def test_generic_captcha_widget_is_not_an_access_challenge():
@@ -246,15 +654,14 @@ def test_generic_captcha_widget_is_not_an_access_challenge():
     assert is_challenge(parse_html('<form id="captcha"></form>'))
 
 
-def test_promelec_does_not_treat_missing_stock_as_available():
-    html = '''<h1>STM32H743ZIT6, МК</h1>
-    <ul class="table-popup-list"><li class="table-popup-list__item">
-      <div class="col-table_3"><span class="table-list__counter">Нет в наличии</span></div>
-      <div class="col-table_4"><span class="table-list__counter">0 шт</span></div>
-    </li></ul>'''
-    card = promelec.parse_card(html)
-    assert card['status'] == 'unknown'
-    assert card['available'] == 0
+@pytest.mark.parametrize('term, stock', [
+    ('Нет в наличии', '0 шт'), ('Нет в наличии', '—'), ('В наличии', '0 шт'),
+    ('В наличии нет', '20 шт'), ('В наличии: нет', '20 шт'), ('В наличии', 'нет'),
+    ('В наличии сейчас нет', '20 шт'),
+])
+def test_promelec_drops_unavailable_rows(term, stock):
+    html = f'<h1>{MPN}</h1><ul class="table-popup-list">{warehouse(term, stock)}</ul>'
+    assert promelec.parse_card(html) is None
 
 
 def test_electronshik_without_availability_is_unknown_not_dead():

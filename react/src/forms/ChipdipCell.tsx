@@ -39,10 +39,14 @@ export default function ChipdipCell({
   onVisit
 }: Props) {
   const elitan = store === 'elitan'
-  const offers = result?.offers ?? (chosen ? [chosen] : [])
+  const offers = result?.offers ?? []
   const recommended = offers.find(o => o.url === result?.recommended)
   const suggested = offers.find(o => o.url === result?.suggested)
-  const primary = chosen ?? recommended ?? suggested
+  // Keep the chosen URL for export, but only show terms from the latest lookup.
+  const updated = chosen && offers.find(o => o.url === chosen.url)
+  const primary = chosen
+    ? (updated ?? { url: chosen.url, title: chosen.title, info: '' })
+    : (recommended ?? suggested)
   const extraSuggestion =
     elitan && suggested?.url !== primary?.url ? suggested : undefined
   const others = offers.filter(
@@ -97,7 +101,8 @@ export default function ChipdipCell({
           </div>
         )}
         {[
-          offer.price != null && offer.price + ' ₽',
+          offer.price != null &&
+            (offer.price_from ? 'от ' : '') + offer.price + ' ₽',
           offer.stock,
           offer.mpn && 'арт. ' + offer.mpn,
           offer.delivery && 'срок ' + offer.delivery,
@@ -118,7 +123,17 @@ export default function ChipdipCell({
       {result?.answerError && (
         <div className="text-warning-emphasis">{result.answerError}</div>
       )}
+      {result?.stale ? (
+        <div className="text-warning-emphasis">
+          Количество изменилось. Обновите условия заказа.
+        </div>
+      ) : chosen && !updated ? (
+        <div className="text-warning-emphasis">
+          Условия для выбранной карточки не подтверждены.
+        </div>
+      ) : null}
       {result &&
+        !result.stale &&
         !result.answerError &&
         !offers.length &&
         !result.manual_titles?.length && <div>Карточки не найдены</div>}
@@ -152,7 +167,7 @@ export default function ChipdipCell({
       {primary && renderOffer(primary)}
       {extraSuggestion && renderOffer(extraSuggestion)}
       {elitan && !primary && others.map(renderOffer)}
-      {result && (
+      {result && !result.stale && (
         <details>
           <summary className="text-primary-emphasis">
             Подробнее
@@ -183,17 +198,18 @@ export default function ChipdipCell({
           )}
         </details>
       )}
-      {result?.answerError && !chosen && onSearch && (
-        <button
-          type="button"
-          className="btn btn-sm btn-outline-secondary"
-          title={part.query}
-          disabled={busy}
-          onClick={onSearch}
-        >
-          Повторить
-        </button>
-      )}
+      {(result?.stale || result?.answerError || (chosen && !updated)) &&
+        onSearch && (
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-secondary"
+            title={part.query}
+            disabled={busy}
+            onClick={onSearch}
+          >
+            {result?.stale ? 'Обновить' : 'Повторить'}
+          </button>
+        )}
     </div>
   )
 }

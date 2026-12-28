@@ -58,6 +58,19 @@ test('all supported stores have labels, search links and empty maps', () => {
   assert.equal(map.elitan.kept, undefined)
 })
 
+test('Platan uses Windows-1251 for Russian searches and escapes URL delimiters', () => {
+  const title = 'Резистор 10 кОм +5% & Ёё'
+  assert.equal(
+    api.storeSearchUrl('platan', title),
+    'https://www.platan.ru/cgi-bin/qwery_i.pl?code=' +
+      '%D0%E5%E7%E8%F1%F2%EE%F0%2010%20%EA%CE%EC%20%2B5%25%20%26%20%A8%B8'
+  )
+  assert.equal(
+    api.storeSearchUrl('promelec', title),
+    'https://www.promelec.ru/search/?query=' + encodeURIComponent(title)
+  )
+})
+
 function parallelQueue() {
   const rows = Array.from({ length: 7 }, (_, id) => ({
     ...parts[0],
@@ -143,7 +156,7 @@ test('shared failure aborts other stores and stops pending rows', async () => {
   assert.equal(started, 10)
 })
 
-test('Elitan shows the assessment beside the offer outside details', () => {
+function renderCell(store, result, props = {}) {
   const React = require('react')
   const { renderToStaticMarkup } = require('react-dom/server')
   const cell = {}
@@ -162,19 +175,139 @@ test('Elitan shows the assessment beside the offer outside details', () => {
       }
     }).outputText
   )(cell, name => (name === '../ts/chipdip' ? api : require(name)))
+  return renderToStaticMarkup(
+    React.createElement(cell.default, {
+      store,
+      part: parts[0],
+      result,
+      ...props
+    })
+  ).split('<details')[0]
+}
+
+test('quantity changes queue the whole affected group, including chosen links', () => {
+  const rows = [
+    { ...parts[0], elitanQuery: 'A' },
+    { ...parts[1], elitanQuery: 'B' },
+    { ...parts[2], name: 'other' }
+  ]
+  const updated = [{ ...rows[0], quantity: 8 }, ...rows.slice(1)]
+  const item = { ...offer, verified: true, status: 'in_stock', available: 20 }
+  const quote = { offers: [item], recommended: url, match: 'exact' }
+  const results = api.emptyStoreMap(() => ({ 1: quote, 3: quote, 4: quote }))
+  const selected = api.emptyStoreMap(() => ({}))
+  selected.platan[3] = item
+  const next = api.invalidateQuantities(rows, updated, results, selected)
+  assert.deepEqual(next.platan[1], { offers: [], stale: true })
+  assert.equal(next.platan[3].stale, true)
+  assert.equal(next.platan[4], quote)
+  assert.equal(next.elitan[3], quote)
+  assert.equal(results.platan[1], quote)
+  assert.deepEqual(
+    api.searchQueue(updated, ['platan', 'elitan'], next, selected),
+    [
+      { store: 'platan', group: updated.slice(0, 2) },
+      { store: 'elitan', group: [updated[0]] }
+    ]
+  )
+  assert.deepEqual(
+    api.advisedOffers(updated.slice(0, 2), next.platan, selected.platan),
+    { 3: item }
+  )
+})
+
+test('retry after a failed refresh keeps the original combined quantity', async t => {
+  const rows = parts.map(p => ({ ...p, quantity: 6 }))
+  const results = api.emptyStoreMap(() => ({}))
+  const selected = api.emptyStoreMap(() => ({}))
+  results.platan[1] = results.platan[3] = { offers: [], stale: true }
+  selected.platan[1] = offer
+  // An independent search for the same component must stay separate.
+  results.platan[4] = { offers: [], answerError: 'retry' }
+  const [job] = api.searchQueue(rows, ['platan'], results, selected)
+  const quantities = []
+  t.mock.method(global, 'fetch', async (_, { body }) => {
+    quantities.push(JSON.parse(body).quantity)
+    return {
+      ok: false,
+      status: 502,
+      json: async () => ({ code: 'invalid_answer', error: 'retry' })
+    }
+  })
+  const run = async group => {
+    const result = await api.lookup(
+      { ...group[0], quantity: group.reduce((sum, p) => sum + p.quantity, 0) },
+      true,
+      new AbortController().signal,
+      {},
+      job.store
+    )
+    for (const p of group) results.platan[p.id] = result
+  }
+  await run(job.group)
+  await run(api.retryGroup(rows, rows[0], results.platan))
+  assert.deepEqual(quantities, [12, 12])
+  assert.deepEqual(api.retryGroup(rows, rows[2], results.platan), [rows[2]])
+})
+
+test('removing a duplicate invalidates its shared warehouse and price', () => {
+  const results = api.emptyStoreMap(() => ({
+    1: { offers: [offer] },
+    3: { offers: [offer] }
+  }))
+  const selected = api.emptyStoreMap(() => ({}))
+  const rows = parts.slice(1)
+  const next = api.invalidateQuantities(parts, rows, results, selected)
+  assert.equal(next.promelec[1], undefined)
+  assert.equal(next.promelec[3].stale, true)
+  assert.equal(next.promelec[4], undefined)
+  assert.deepEqual(api.searchQueue(rows, ['promelec'], next, selected), [
+    { store: 'promelec', group: rows }
+  ])
+})
+
+test('a stale selection keeps its link and only shows refreshed terms for that URL', () => {
+  const chosen = {
+    ...offer,
+    price: 1063.51,
+    delivery: '2 дня',
+    status: 'in_stock',
+    available: 20,
+    required: 1
+  }
+  const render = result =>
+    renderCell('platan', result, { chosen, onSearch: () => {} })
+  const stale = render({ stale: true, offers: [] })
+  assert.ok(stale.includes(url))
+  assert.match(stale, /checked=""/)
+  assert.match(stale, /Количество изменилось/)
+  assert.match(stale, /Обновить/)
+  assert.doesNotMatch(stale, /1063\.51|2 дня|достаточно|Карточки не найдены/)
+  const refreshed = render({ offers: [{ ...offer, price: 1011.95 }] })
+  assert.match(refreshed, /1011\.95 ₽/)
+  assert.doesNotMatch(refreshed, /1063\.51|2 дня|достаточно/)
+  const missing = render({ offers: [{ ...offer, url: url + '2', price: 999 }] })
+  assert.match(missing, /не подтверждены/)
+  assert.doesNotMatch(missing, /1063\.51|999 ₽/)
+})
+
+test('Platan distinguishes a lower bound from the price for this order', () => {
+  const render = price_from =>
+    renderCell('platan', {
+      offers: [{ ...offer, price: 989.21, price_from }],
+      recommended: url
+    })
+  assert.match(render(true), /от 989\.21 ₽/)
+  assert.doesNotMatch(render(false), /от 989\.21 ₽/)
+})
+
+test('Elitan shows the assessment beside the offer outside details', () => {
   const item = {
     title: 'STM32H743ZIT6@ST',
     url: 'https://www.elitan.ru/price/item17',
     verified: false
   }
-  const render = result =>
-    renderToStaticMarkup(
-      React.createElement(cell.default, {
-        store: 'elitan',
-        part: parts[0],
-        result: { offers: [item], ...result }
-      })
-    ).split('<details')[0]
+  const render = result => renderCell('elitan', { offers: [item], ...result })
   const positive = render({ suggested: item.url })
   assert.match(positive, /Подходит по мнению ИИ/)
   assert.match(positive, /наличие не проверено/)
@@ -276,6 +409,7 @@ test('bulk selection requires verified stock for combined quantities and lot siz
   for (const fields of [
     { verified: false },
     { status: 'unchecked' },
+    { status: 'unknown' },
     { available: null },
     { available: 4, min_lot: 5 },
     { available: 3 }

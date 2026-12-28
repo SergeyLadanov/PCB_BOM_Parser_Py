@@ -478,6 +478,7 @@ def lookup_pages(client, monkeypatch, pages, **params):
 
 @pytest.mark.parametrize('bad', [
     b'', b'<html></html>', card('Нет в наличии'), card('В наличии 0 шт.'),
+    card('Не в наличии 20 шт.'),
     card('Снят с производства'), card('В наличии 20 шт.', MPN + 'TR'),
 ])
 def test_discard_dead_or_wrong_card_and_select_next(client, monkeypatch, bad):
@@ -509,8 +510,9 @@ def test_unverified_snippet_is_only_a_suggestion(client, monkeypatch):
     assert response['recommended'] is None
     assert response['suggested'] == URL + '0'
     assert response['offers'][0]['status'] == 'unchecked'
-    monkeypatch.setitem(OFFER, 'info', 'Нет в наличии')
-    assert not lookup_pages(client, monkeypatch, [None], refresh=True)['offers']
+    for text in ('Нет в наличии', 'Не в наличии'):
+        monkeypatch.setitem(OFFER, 'info', text)
+        assert not lookup_pages(client, monkeypatch, [None], refresh=True)['offers']
 
 
 @pytest.mark.parametrize('source', ['chipdip.ru', URL + '-other', 'https://example.org'])

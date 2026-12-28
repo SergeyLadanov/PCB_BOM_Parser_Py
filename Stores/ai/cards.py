@@ -5,6 +5,8 @@ import time
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
+from .providers.base import NO_STOCK
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args):
@@ -47,8 +49,8 @@ def fetch(provider, url, timeout):
 
 
 _UNAVAILABLE = re.compile(
-    r'нет в наличии|нет на складе|снят[ао]? с (?:продажи|производства)|распродан'
-    r'|товар закончился|товар не найден|страница не найдена|не поставляется|нет в продаже'
+    NO_STOCK + r'|снят[ао]? с (?:продажи|производства)|распродан'
+    r'|товар закончился|товар не найден|страница не найдена|не поставляется'
     r'|(?:в наличии|на складе|наличие)\s*[:–-]?\s*(?:0\b|нет\b)|\b0\s*шт\.?\s*в наличии',
     re.I,
 )
@@ -60,7 +62,7 @@ def check(provider, offers, quantity, deadline):
     for offer in offers:
         remaining = deadline - time.monotonic()
         html = fetch(provider, offer['url'], min(3, remaining)) if remaining > 0 else None
-        fields = provider.parse_card(html) if html and html.strip() else None
+        fields = provider.parse_card(html, quantity) if html and html.strip() else None
         if html is None or (fields and fields.get('status') == 'unchecked'):
             # A bare source URL needs a real product title from the store.
             if not offer['title']:

@@ -28,8 +28,24 @@ const STORE_SEARCH_URLS: Record<Store, string> = {
   dko_electronshik: 'https://www.electronshik.ru/search?query='
 }
 
+// Platan's CGI reads Windows-1251. TextEncoder supports only UTF-8, so
+// reverse the browser's single-byte decoding table for non-ASCII characters.
+const platanChars = new TextDecoder('windows-1251').decode(
+  Uint8Array.from({ length: 128 }, (_, i) => i + 128)
+)
+
+function encodePlatanTitle(title: string) {
+  return Array.from(title, char => {
+    if (char.charCodeAt(0) < 128) return encodeURIComponent(char)
+    const index = platanChars.indexOf(char)
+    return index < 0 ? '%20' : '%' + (index + 128).toString(16).toUpperCase()
+  }).join('')
+}
+
 export function storeSearchUrl(store: Store, title: string) {
-  return STORE_SEARCH_URLS[store] + encodeURIComponent(title)
+  const query =
+    store === 'platan' ? encodePlatanTitle(title) : encodeURIComponent(title)
+  return STORE_SEARCH_URLS[store] + query
 }
 
 export function emptyStoreMap<T>(create: () => T): Record<Store, T> {
@@ -46,6 +62,7 @@ export interface Offer {
   info: string
   mpn?: string | null
   price?: number | null
+  price_from?: boolean
   verified?: boolean
   status?: 'unchecked' | 'unknown' | 'order' | 'in_stock' | 'short'
   available?: number | null
@@ -61,6 +78,7 @@ export type Match = 'exact' | 'unknown'
 export interface Lookup {
   store?: string
   offers: Offer[]
+  stale?: boolean
   suggested?: string | null
   assessment_failed?: boolean
   recommended?: string | null
@@ -106,6 +124,30 @@ export const groupParts = (parts: Part[], store?: Store) => {
     groups.get(key).push(part)
   }
   return Array.from(groups.values())
+}
+
+// A quote covers the combined quantity, even if only one duplicate was edited.
+export function invalidateQuantities(
+  previous: Part[],
+  parts: Part[],
+  results: Record<Store, Record<number, Lookup>>,
+  selected: Record<Store, Record<number, Offer>>
+) {
+  const quantities = new Map(parts.map(p => [p.id, p.quantity]))
+  const next = { ...results }
+  for (const store of STORES) {
+    const rows = { ...results[store] }
+    for (const group of groupParts(previous, store)) {
+      if (group.every(p => (quantities.get(p.id) ?? 0) === p.quantity)) continue
+      for (const { id } of group) {
+        if (!quantities.has(id)) delete rows[id]
+        else if (rows[id] || selected[store][id])
+          rows[id] = { offers: [], stale: true }
+      }
+    }
+    next[store] = rows
+  }
+  return next
 }
 
 /**
@@ -204,6 +246,18 @@ export interface SearchJob {
   group: Part[]
 }
 
+// Every row in a job shares the same Lookup, including on a retryable error.
+// Keep separate single-row searches independent even for identical parts.
+export function retryGroup(
+  parts: Part[],
+  part: Part,
+  results: Record<number, Lookup>
+) {
+  const result = results[part.id]
+  if (!result) return [part]
+  return parts.filter(p => p.quantity > 0 && results[p.id] === result)
+}
+
 export function searchQueue(
   parts: Part[],
   stores: Store[],
@@ -213,9 +267,10 @@ export function searchQueue(
   const queue: SearchJob[] = []
   for (const rows of groupParts(parts.filter(p => p.quantity > 0))) {
     for (const store of stores) {
-      const pending = rows.filter(
-        p => !results[store][p.id] && !selected[store][p.id]
-      )
+      const pending = rows.filter(p => {
+        const result = results[store][p.id]
+        return result?.stale || (!result && !selected[store][p.id])
+      })
       for (const group of groupParts(pending, store))
         queue.push({ store, group })
     }

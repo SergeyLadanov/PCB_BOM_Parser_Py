@@ -21,6 +21,8 @@ import { AuthStorage, subscribeAuth } from '../ts/auth'
 import { StorageSettings } from '../ts/StorageSettings'
 
 import ChipdipCell, { AiSummary, BulkSelection } from './ChipdipCell'
+import CartPreview from './CartPreview'
+import { cartLines } from '../ts/cart'
 
 export type RenderAi = (
   index: number,
@@ -444,6 +446,7 @@ export default function ChipdipForm({
             ))}
         </details>
       )}
+      {!busy && <CartPreview lines={cartLines(parts, results, choices)} />}
       {children(visible ? renderAi : undefined)}
     </>
   )

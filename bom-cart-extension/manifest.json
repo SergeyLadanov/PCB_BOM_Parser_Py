@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "BOM Корзины",
+  "version": "1.0.3",
+  "description": "Перенос выбранных компонентов из PCB BOM Parser в корзины магазинов.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": [
+    "https://www.chipdip.ru/*",
+    "https://www.platan.ru/*",
+    "https://www.promelec.ru/*"
+  ],
+  "action": { "default_title": "Проверить корзины BOM Parser" },
+  "background": { "service_worker": "worker.js" }
+}

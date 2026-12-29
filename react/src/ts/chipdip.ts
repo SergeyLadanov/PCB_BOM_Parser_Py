@@ -66,6 +66,7 @@ export interface Offer {
   verified?: boolean
   access_limited?: boolean
   aggregate?: boolean
+  lot_id?: string
   match?: Match
   status?: 'unchecked' | 'unknown' | 'order' | 'in_stock' | 'short'
   available?: number | null

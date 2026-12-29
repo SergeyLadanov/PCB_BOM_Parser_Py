@@ -15,9 +15,63 @@ function chipdipRow(href, qty) {
 const products = {
   chipdip: 'https://www.chipdip.ru/product/abc-123456',
   platan: 'https://www.platan.ru/cgi-bin/qwery.pl/id=2014989410',
-  promelec: 'https://www.promelec.ru/product/388006/'
+  promelec: 'https://www.promelec.ru/product/388006/',
+  elitan: 'https://www.elitan.ru/price/item410022',
+  dko_electronshik: 'https://www.electronshik.ru/item/UNIROYAL/0603WAF4701T5E'
+}
+function elitanRow(id, stock) {
+  return (
+    '<tr class="itemtr"><td class="listProductPrice"><table><tr class="normal_grad"><td>от <a href="#">2</a></td></tr></table></td>' +
+    '<td class="listProductStock"><span class="spc1">' +
+    stock +
+    '</span></td>' +
+    '<td><form class="addbasketform"><span class="tbpack">кратно <span>2</span></span>' +
+    '<input type="number" class="countitem" name="kolich" id="' +
+    id +
+    '">' +
+    '<button id="add_basket_button">🛒 Добавить<br>в Корзину<br>(со склада)</button>' +
+    '<input type="hidden" name="id" value="' +
+    id +
+    '"><input type="hidden" name="new_extra" value="0">' +
+    '<input type="hidden" name="typebasket" value=""></form></td></tr>'
+  )
+}
+function dkoRow(i) {
+  return (
+    '<tr id="dms-offer-' +
+    i +
+    '" class="dms_offer">' +
+    '<td class="offer-header-avail" data-qty="100">100 шт</td>' +
+    '<td class="offer-header-buy"><input class="offer_qty_dms" id="dms-' +
+    i +
+    '-qty" value="0" onkeyup="this.nextElementSibling.value=this.value">' +
+    '<input type="hidden" class="dms_qty_input" id="dms-offer-qty-' +
+    i +
+    '" value="0" data-qty_in_cart="0"></td></tr>'
+  )
+}
+const dkoOffer = {
+  min: 2,
+  step: 2,
+  max: 100,
+  prices: [{ min_qty: 2, max_qty: 100, price: '9.50' }]
 }
 const forms = {
+  elitan:
+    '<div class="bignote_price"><span itemprop="sku">410022</span></div>' +
+    '<div id="search_bignote"><table class="grads_410022">' +
+    elitanRow('abc', 100) +
+    '</table></div>',
+  dko_electronshik:
+    '<link itemprop="url" href="' +
+    products.dko_electronshik +
+    '">' +
+    '<table id="item_offers" data-deleted="0" data-action="view" data-curr_code="RUR"><tbody id="offers">' +
+    '<tr hidden><td><p id="dms-json">' +
+    JSON.stringify([dkoOffer, dkoOffer]) +
+    '</p></td></tr>' +
+    dkoRow(0) +
+    '</tbody></table><input type="button" id="add_to_cart" value="Купить">',
   chipdip:
     '<div id="ordering"><input id="qty_123456" class="ordering__value_quantity" data-itemid="123456" data-min="2" data-step="2"><button class="add2cart">Добавить в корзину</button></div>',
   platan: `<form id="form2014989410" onsubmit="return basket_add('2014989410', '1', '1141');"><input name="nom_n" value="2014989410" type="hidden"><input name="action" type="hidden" value="add"><input name="count" type="number" class="basket-count"><button class="btn-success">В корзину</button></form>`,
@@ -26,6 +80,26 @@ const forms = {
 function basket(store, product, qty) {
   const link = '<a href="' + product + '">ABC</a>'
   const input = '<input type="number" value="' + qty + '">'
+  if (store === 'elitan')
+    return (
+      '<div class="main_block_content">' +
+      (qty
+        ? '<div class="basket_div"><table><tr class="basket_tr"><td>' +
+          link +
+          '<input type="hidden" name="count" value="0"><form class="update_item_basket2">' +
+          input.replace('<input', '<input name="count"') +
+          '</form></td></tr></table></div>'
+        : '<h1>Моя корзина:</h1><b>Корзина пуста</b>') +
+      '</div>'
+    )
+  if (store === 'dko_electronshik')
+    return qty
+      ? '<div id="cart_content"><div class="cart-lines-item">' +
+          link +
+          '<input type="checkbox" class="cart_item_cbx" data-qty="' +
+          qty +
+          '"></div></div>'
+      : '<h1>Корзина пуста</h1><div id="items_at_cart"></div>'
   if (store === 'platan')
     return (
       '<div id="centerBlock">' +
@@ -48,7 +122,7 @@ function basket(store, product, qty) {
   return qty ? chipdipRow(product, qty) : 'Моя корзина пуста'
 }
 
-test('store pages distinguish basket rows, available stock and Platan warehouse IDs', async () => {
+test('store pages distinguish basket rows, available stock and Platan warehouse IDs', async t => {
   const { stores, inspectCart, addProduct } = await import(
     '../bom-cart-extension/stores.mjs'
   )
@@ -65,10 +139,10 @@ test('store pages distinguish basket rows, available stock and Platan warehouse 
     )
     const inject = (func, ...args) =>
       page.evaluate('(' + func + ')(...' + JSON.stringify(args) + ')')
-    for (const key of ['platan', 'promelec']) {
+    for (const key of ['platan', 'promelec', 'elitan', 'dko_electronshik']) {
       const { cart, product } = stores[key]
       const url = products[key]
-      const other = url.replace(/\d+(?=\/?$)/, '999999')
+      const other = url.replace(/\d+\w*(?=\/?$)/, '999999')
       const extra =
         '<section>Смотрели<li><a href="' +
         other +
@@ -84,13 +158,98 @@ test('store pages distinguish basket rows, available stock and Platan warehouse 
       body = extra
       await page.goto(cart)
       assert.equal(await inject(inspectCart, cart, product.source), null)
+      if (key === 'elitan' || key === 'dko_electronshik') {
+        body = basket(key, url, 6).replace(
+          '</a>',
+          '</a><a href="' + other + '">Другой</a>'
+        )
+        await page.goto(cart)
+        assert.equal(await inject(inspectCart, cart, product.source), null)
+      }
     }
-    async function tryAdd(store, url, form, expected) {
+    const readBasket = async (key, html) => {
+      const { cart, product } = stores[key]
+      body = html
+      await page.goto(cart)
+      return inject(inspectCart, cart, product.source)
+    }
+    const elCart = basket('elitan', products.elitan, 6)
+    assert.equal(
+      await readBasket(
+        'elitan',
+        elCart.replace(
+          '<table>',
+          '<select id="current_basket_select"><option>Проект (2)</option></select><table>'
+        )
+      ),
+      null
+    )
+    const dkoCart = basket('dko_electronshik', products.dko_electronshik, 6)
+    const prices =
+      '<script>window.Cart = {"ABC":{"prices":{"9":4,"8":2}}};</script>'
+    await t.test(
+      'Electronshik checks multiline cart totals against the row',
+      async () => {
+        const multiline = prices.replace('{"ABC"', '{\n  "ABC"')
+        for (const qty of [6, 4]) {
+          const row = dkoCart.replace(
+            'data-qty="6"',
+            `data-pnid="ABC" data-qty="${qty}"`
+          )
+          assert.deepEqual(
+            await readBasket('dko_electronshik', row + multiline),
+            {
+              [products.dko_electronshik]: qty === 6 ? 6 : null
+            }
+          )
+        }
+      }
+    )
+    await t.test(
+      'Electronshik needs matching price data when Cart is present',
+      async () => {
+        for (const html of [
+          dkoCart + prices,
+          dkoCart.replace('data-qty', 'data-pnid="XYZ" data-qty') + prices,
+          dkoCart.replace('data-qty', 'data-pnid="ABC" data-qty') +
+            prices.replace('"prices"', '"other"')
+        ])
+          assert.deepEqual(await readBasket('dko_electronshik', html), {
+            [products.dko_electronshik]: null
+          })
+        assert.equal(
+          await readBasket(
+            'dko_electronshik',
+            dkoCart + '<script>window.Cart = null;</script>'
+          ),
+          null
+        )
+      }
+    )
+    assert.deepEqual(
+      await readBasket(
+        'dko_electronshik',
+        dkoCart.replace('data-qty="6"', 'data-pnid="ABC"') + prices
+      ),
+      { [products.dko_electronshik]: 6 }
+    )
+    assert.deepEqual(
+      await readBasket(
+        'dko_electronshik',
+        dkoCart.replace('data-qty="6"', 'data-pnid="ABC" data-qty="4"') + prices
+      ),
+      { [products.dko_electronshik]: null }
+    )
+    async function tryAdd(store, url, form, expected, extra = {}) {
       body =
         form +
         '<script>document.onclick = e => { e.preventDefault(); window.clicked = true }</script>'
       await page.goto(url)
-      const result = await inject(addProduct, { store, url, quantity: 6 }, url)
+      const result = await inject(
+        addProduct,
+        { store, url, quantity: 6, ...extra },
+        url
+      )
       assert.equal(await page.evaluate(() => !!window.clicked), expected)
       if (expected) assert.equal(result.added, 6)
       else assert.equal(typeof result, 'string')
@@ -115,6 +274,117 @@ test('store pages distinguish basket rows, available stock and Platan warehouse 
     await tryAdd('platan', ps, warehouse, true)
     await tryAdd('platan', ps, forms.platan, false)
     await tryAdd('platan', products.platan, warehouse, false)
+    for (const form of [
+      forms.elitan.replace('>410022<', '>410023<'),
+      forms.elitan.replace('value=""', 'value="blitz"'),
+      forms.elitan.replace('add_basket_button', 'add_extra_basket_button'),
+      forms.elitan.replace(
+        '</table></div>',
+        elitanRow('def', 20) + '</table></div>'
+      ),
+      forms.elitan.replace('>100<', '>5<')
+    ])
+      await tryAdd('elitan', products.elitan, form, false)
+    const dko = forms.dko_electronshik
+    await t.test(
+      'Electronshik ignores escape case but preserves the part number',
+      async () => {
+        const url = products.dko_electronshik.replace('UNIROYAL', '%d0%a2')
+        const card = dko.replace('UNIROYAL', '%D0%A2')
+        await tryAdd('dko_electronshik', url, card, true)
+        await tryAdd('dko_electronshik', url, card.replace('WAF', 'waf'), false)
+      }
+    )
+    await t.test(
+      'Electronshik blocks hidden quantities before and after input',
+      async () => {
+        // Only the first warehouse has enough stock for the requested quantity.
+        const other = dkoRow(1).replace('data-qty="100"', 'data-qty="2"')
+        const two = dko.replace('</tbody>', other + '</tbody>')
+        const hidden = 'id="dms-offer-qty-1"'
+        for (const form of [
+          two.replace(hidden + ' value="0"', hidden + ' value="8"'),
+          two +
+            '<script>document.oninput = () => document.getElementById("dms-offer-qty-1").value = "8"</script>'
+        ]) {
+          await tryAdd(
+            'dko_electronshik',
+            products.dko_electronshik,
+            form,
+            false
+          )
+          assert.equal(await page.locator('#dms-offer-qty-1').inputValue(), '8')
+        }
+      }
+    )
+    await tryAdd('dko_electronshik', products.dko_electronshik, dko, false, {
+      price: 9
+    })
+    const immediate = dkoRow(1).replace(
+      '</tr>',
+      '<td class="offer-header-dt"><span class="part_special_mark_inst">Немедленно</span></td></tr>'
+    )
+    await tryAdd(
+      'dko_electronshik',
+      products.dko_electronshik,
+      dko
+        .replace('</tbody>', immediate + '</tbody>')
+        .replace('id="add_to_cart"', 'id="add_to_cart" disabled') +
+        '<script>setTimeout(() => document.querySelector("#add_to_cart").disabled = false, 250)</script>',
+      true
+    )
+    assert.equal(await page.locator('#dms-0-qty').inputValue(), '0')
+    assert.equal(await page.locator('#dms-1-qty').inputValue(), '6')
+    const withTwo = forms.elitan.replace(
+      '</table></div>',
+      elitanRow('def', 20) + '</table></div>'
+    )
+    await tryAdd('elitan', products.elitan, withTwo, true, { available: 20 })
+    assert.equal(await page.locator('#def').inputValue(), '6')
+    assert.equal(await page.locator('#abc').inputValue(), '')
+    const lotId = '1'.repeat(32)
+    const sameStock = withTwo.replace('>20<', '>100<').replaceAll('def', lotId)
+    await tryAdd('elitan', products.elitan, sameStock, true, {
+      available: 100,
+      lotId
+    })
+    assert.equal(await page.locator('[id="' + lotId + '"]').inputValue(), '6')
+    await tryAdd('elitan', products.elitan, sameStock, false, {
+      available: 100,
+      lotId: '2'.repeat(32)
+    })
+    const ranked = withTwo
+      .replace(
+        'id="abc">',
+        'id="abc"><input type="hidden" name="term_delay" value="7">'
+      )
+      .replace(
+        'id="def">',
+        'id="def"><input type="hidden" name="term_delay" value="2">'
+      )
+    await tryAdd('elitan', products.elitan, ranked, true, { available: 150 })
+    assert.equal(await page.locator('#def').inputValue(), '6')
+    await tryAdd(
+      'elitan',
+      products.elitan,
+      forms.elitan.replace(
+        '<table class="grads_410022">',
+        '<a class="show_grad" id="link_grad_410022" onclick="this.nextElementSibling.hidden=false">Показать партии</a><table hidden class="grads_410022">'
+      ),
+      true
+    )
+    for (const form of [
+      dko.replace('data-qty_in_cart="0"', 'data-qty_in_cart="4"'),
+      dko.replace('onkeyup=', 'data-ignore='),
+      dko.replace('data-qty="100"', 'data-qty="4"'),
+      dko.replace('0603WAF', '0604WAF'),
+      dko.replace('</tbody>', dkoRow(1) + '</tbody>'),
+      dko.replace(
+        '</tbody>',
+        dkoRow(1).replace('value="0"', 'value="8"') + '</tbody>'
+      )
+    ])
+      await tryAdd('dko_electronshik', products.dko_electronshik, form, false)
     await tryAdd(
       'platan',
       ps,
@@ -132,6 +402,8 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
     headless: true,
     channel: 'chromium',
     args: [
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
       '--host-resolver-rules=MAP * ~NOTFOUND',
       '--disable-extensions-except=' + extension,
       '--load-extension=' + extension
@@ -216,11 +488,33 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
       for (const [key, product] of Object.entries(products)) {
         if (url === stores[key].cart)
           return html(basket(key, product, cart.has(key) ? actual : 0))
+        if (url === products.elitan)
+          return html(
+            forms.elitan +
+              `<script>
+            // Live stock refresh replaces the form before its first submit.
+            document.addEventListener('input', e=>{
+              const table = e.target.closest('table.grads_410022')
+              table.innerHTML = table.innerHTML
+            },{once:true})
+            document.onsubmit=e=>{
+              e.preventDefault()
+              window.attempts=(window.attempts||0)+1
+              const qty = e.target.querySelector('[name=kolich]').value
+              document.body.insertAdjacentHTML('beforeend','<div class="PopupMessageBig"><button class="warning_product">Понятно</button></div>')
+              document.querySelector('.warning_product').onclick=async()=>{
+                document.querySelector('.PopupMessageBig').remove()
+                await fetch('/mock-added?qty='+qty)
+                document.body.insertAdjacentHTML('beforeend','<div class="PopupMessage"><div class="PopupMsg">Товар добавлен в корзину.</div></div>')
+              }
+            }
+          </script>`
+          )
         if (url === product)
           return html(
             forms[key] +
               `<script>
-          document.querySelector('button,a').onclick=e=>{
+          document.querySelector('#add_basket_button, #add_to_cart, button.add2cart, button.btn-success, a.jsAddGoodsToBasket').onclick=e=>{
             e.preventDefault()
             fetch('/mock-added?qty='+document.querySelector('input:not([type=hidden])').value)
           }
@@ -242,6 +536,16 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
     const panel = await context.newPage()
     // Let Playwright attach its route handler before the first navigation
     // of tabs created by the extension.
+    await panel.exposeFunction('waitForBlank', async () => {
+      const blank = page => page.url() === 'about:blank'
+      const tab =
+        context.pages().find(blank) ||
+        (await context.waitForEvent('page', {
+          predicate: blank,
+          timeout: 15000
+        }))
+      await tab.waitForLoadState()
+    })
     await panel.addInitScript(() => {
       if (location.protocol !== 'chrome-extension:') return
       const create = chrome.tabs.create.bind(chrome.tabs)
@@ -254,7 +558,7 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
       }
       chrome.tabs.create = async ({ url, ...opts }) => {
         const tab = await create({ ...opts, url: 'about:blank' })
-        await new Promise(r => setTimeout(r, 300))
+        await window.waitForBlank()
         return chrome.tabs.update(tab.id, { url })
       }
     })
@@ -269,7 +573,8 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
         await section
           .getByText(new RegExp(message + '|Остановлено'))
           .first()
-          .waitFor()
+          // A batch opens and verifies several tabs for every selected item.
+          .waitFor({ timeout: 120000 })
         await section
           .getByText('Остановить после позиции')
           .waitFor({ state: 'hidden' })
@@ -279,29 +584,57 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
         throw error
       }
     }
-    for (let i = 0; i < 3; i++) await run(i, 'Проверено 1 из 1')
+    const count = Object.keys(products).length
+    await sections.first().waitFor()
+    assert.equal(await sections.count(), count)
+    for (let i = 0; i < count; i++) {
+      if (i !== 3) {
+        await run(i, 'Добавлено 1')
+        continue
+      }
+      const opened = context.waitForEvent('page', {
+        predicate: async page => {
+          await page.waitForURL(/elitan\.ru\//)
+          return page.url() === products.elitan
+        }
+      })
+      const filling = run(i, 'Добавлено 1')
+      const item = await opened
+      await sections
+        .nth(i)
+        .getByText(/Ответьте на запрос Элитана/)
+        .waitFor()
+      await item.waitForFunction(() => document.visibilityState === 'visible')
+      await item.waitForTimeout(2200)
+      assert.equal(cart.has('elitan'), false)
+      assert.equal(await item.evaluate(() => window.attempts), 1)
+      await item.getByText('Понятно').click()
+      await filling
+    }
     assert.deepEqual(
       clicks,
       Object.keys(products).map(key => [key, '6'])
     )
     await panel.reload()
     await run(0, 'уже в корзине 1')
-    assert.equal(clicks.length, 3)
+    await run(3, 'уже в корзине 1')
+    await run(4, 'уже в корзине 1')
+    assert.equal(clicks.length, count)
     cart.clear()
     confirmAdd = false
     await run(1, 'Нет подтверждения')
-    assert.equal(clicks.length, 4)
+    assert.equal(clicks.length, count + 1)
     const missing = sections.nth(1)
     assert.equal(await missing.getByText('Отметить все').isDisabled(), true)
     assert.match(await missing.innerText(), /требуют проверки 1, в очереди 0/)
     confirmAdd = true
     actual = 12
     await run(2, 'В корзине 12 шт. вместо 6')
-    assert.equal(clicks.length, 5)
+    assert.equal(clicks.length, count + 2)
     await panel.reload()
     await source.locator('[data-bom-cart-v1]').evaluate(el => el.remove())
     await run(2, 'Проверьте вкладку парсера')
-    assert.equal(clicks.length, 5)
+    assert.equal(clicks.length, count + 2)
 
     // The search knew no minimum. On the live card the minimum is ten,
     // with an increment of two. The middle line must not block the last.

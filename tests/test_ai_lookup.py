@@ -162,6 +162,18 @@ def assessment(answer):
     ]}]}).encode())
 
 
+def test_elitan_uses_id_of_selected_lot():
+    from Stores.ai.providers.elitan import _availability
+
+    row = {'Ntovara': '410022', 'count_stock': 200, 'stock': [
+        {'stock_cache': 100, 'id': 'a' * 32, 'term_delay': 5},
+        {'stock_cache': 100, 'id': 'b' * 32, 'term_delay': 2},
+    ]}
+    assert _availability(row, 2)['lot_id'] == 'b' * 32
+    row['stock'][1]['id'] = 'unknown'
+    assert 'lot_id' not in _availability(row, 2)
+
+
 def test_elitan_search_and_excel(client, monkeypatch):
     def respond(req, timeout):
         body = json.loads(req.data)

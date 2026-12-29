@@ -17,10 +17,12 @@ export const stores = {
   },
   elitan: {
     name: 'Элитан',
+    cart: 'https://www.elitan.ru/order/basket',
     product: /^https:\/\/www\.elitan\.ru\/price\/item[1-9]\d*$/
   },
   dko_electronshik: {
     name: 'Электронщик',
+    cart: 'https://www.electronshik.ru/cart',
     product: /^https:\/\/www\.electronshik\.ru\/item\/[^/?#\\\s]+\/[^/?#\\\s]+$/
   }
 }
@@ -52,6 +54,10 @@ export function parseLines(raw) {
       /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(url) ||
       typeof title !== 'string' ||
       typeof problem !== 'string' ||
+      (line.lotId !== undefined &&
+        (store !== 'elitan' ||
+          typeof line.lotId !== 'string' ||
+          !/^[a-f\d]{32}$/i.test(line.lotId))) ||
       (price !== null && (!Number.isFinite(price) || price < 0))
     )
       throw Error()
@@ -75,6 +81,9 @@ export function parseLines(raw) {
 // When following a redirect we also require the form's item ID to match.
 export function productKey(url) {
   const clean = url.split(/[?#]/)[0].replace(/\/$/, '')
+  // Chrome encodes non-ASCII part names on navigation.
+  if (stores.dko_electronshik.product.test(clean))
+    return new URL(clean).href.replace(/%[\da-f]{2}/gi, s => s.toUpperCase())
   if (!stores.chipdip.product.test(clean)) return url
   const id = clean.match(/-(\d{6,})$/)?.[1]
   return id ? 'chipdip:' + id : clean
@@ -89,6 +98,83 @@ export function inspectCart(url, pattern) {
     return null
   const product = new RegExp(pattern)
   const items = {}
+  const elitan = location.hostname === 'www.elitan.ru'
+  if (elitan || location.hostname === 'www.electronshik.ru') {
+    const root = document.querySelector(
+      elitan ? '.main_block_content' : '#cart_content, .cart-lines'
+    )
+    const rows = root?.querySelectorAll(
+      elitan ? '.basket_div tr.basket_tr' : '.cart-lines-item'
+    )
+    const count = elitan
+      ? root
+          ?.querySelector('#current_basket_select option:checked')
+          ?.textContent.match(/\((\d+)\)\s*$/)?.[1]
+      : null
+    if (count != null && Number(count) !== rows.length) return null
+    if (!rows?.length) {
+      if (elitan) {
+        const message = root?.querySelector('h1 + b')?.textContent.trim()
+        return count === '0' || message === 'Корзина пуста' ? items : null
+      }
+      return !root &&
+        document.querySelector('h1')?.innerText.trim() === 'Корзина пуста' &&
+        document.querySelector('#items_at_cart')
+        ? items
+        : null
+    }
+    // Electronshik also publishes basket quantities grouped by unit price.
+    // Read the JSON literal only. Page globals are outside our isolated world.
+    let cart
+    if (!elitan) {
+      const script = [...document.scripts].find(s =>
+        /^\s*window\.Cart\s*=/.test(s.textContent)
+      )
+      if (script) {
+        const json = script.textContent.match(
+          /^\s*window\.Cart\s*=\s*(\{[\s\S]*?\})\s*(?:;|$)/
+        )?.[1]
+        if (!json) return null
+        try {
+          cart = new Map(Object.entries(JSON.parse(json)))
+        } catch {
+          return null
+        }
+        if (cart.size !== rows.length) return null
+      }
+    }
+    for (const row of rows) {
+      const links = new Set(
+        [...row.querySelectorAll('a[href]')]
+          .map(a => a.href.split(/[?#]/)[0].replace(/\/$/, ''))
+          .filter(href => product.test(href))
+      )
+      // Never treat an unreadable line as a missing product.
+      if (links.size !== 1) return null
+      const [href] = links
+      const data = row.querySelector('input.cart_item_cbx')?.dataset
+      let value = elitan
+        ? row.querySelector(
+            '.update_item_basket2 input[type=number][name=count]'
+          )?.value
+        : data?.qty
+      if (cart) {
+        const prices = cart.get(data?.pnid)?.prices
+        const amounts =
+          prices && typeof prices === 'object' ? Object.values(prices) : []
+        const total =
+          amounts.length && amounts.every(n => /^[1-9]\d{0,8}$/.test(n))
+            ? amounts.reduce((sum, n) => sum + Number(n), 0)
+            : null
+        value = value == null || Number(value) === total ? total : null
+      }
+      items[href] =
+        !Object.hasOwn(items, href) && /^[1-9]\d{0,8}$/.test(value)
+          ? Number(value)
+          : null
+    }
+    return items
+  }
   const text = document.body.innerText.replace(/\s+/g, ' ')
   const empty =
     /корзин[ае]\s+(?:(?:пока|ещё|еще|сейчас)\s+)?(?:пуст[ао]|нет товаров)/i.test(
@@ -228,9 +314,21 @@ export function inspectCart(url, pattern) {
   return isEmpty ? items : null
 }
 
-export async function addProduct({ store, url, quantity, price }, pageUrl) {
+export async function addProduct(
+  { store, url, quantity, price, available, lotId },
+  pageUrl
+) {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
   const q = selector => document.querySelector(selector)
+  // Both warehouse lists are populated after the load event.
+  const waitFor = async ready => {
+    const end = Date.now() + 10000
+    while (location.href === pageUrl && Date.now() < end) {
+      if (ready()) return true
+      await sleep(200)
+    }
+    return false
+  }
   const num = text =>
     Number(text?.replace(/\s|шт\.?|₽|руб\.?/gi, '').replace(',', '.'))
   if (location.href !== pageUrl) return 'Карточка изменилась при загрузке'
@@ -239,7 +337,10 @@ export async function addProduct({ store, url, quantity, price }, pageUrl) {
     minimum,
     step = 1,
     stock,
-    currentPrice
+    currentPrice,
+    checkOffer = () =>
+      button.innerText.trim().toLowerCase() ===
+      (store === 'chipdip' ? 'добавить в корзину' : 'в корзину')
   if (store === 'chipdip') {
     field = q('#ordering input.ordering__value_quantity')
     button = q('#ordering button.add2cart')
@@ -326,6 +427,242 @@ export async function addProduct({ store, url, quantity, price }, pageUrl) {
           el => el.dataset.indexPrice === tier.dataset.index
         )?.textContent
       )
+  } else if (store === 'elitan') {
+    const id = url.match(/\/price\/item(\d+)$/)?.[1]
+    if (!id || q('.bignote_price [itemprop=sku]')?.textContent.trim() !== id)
+      return 'Не удалось проверить артикул Элитана'
+    const table = '#search_bignote table.grads_' + id
+    const expand = '#search_bignote .show_grad#link_grad_' + id
+    await waitFor(() => q(table)?.offsetWidth || q(expand)?.offsetWidth)
+    if (!q(table)?.offsetWidth) {
+      const link = q(expand)
+      if (!link?.offsetWidth || link.classList.contains('not_aut'))
+        return 'Войдите в Элитан для просмотра партий'
+      link.click()
+      if (!(await waitFor(() => q(table)?.offsetWidth)))
+        return 'Не удалось загрузить партии Элитана'
+    }
+    // ApiUpdate can replace every row after the first prices appear.
+    // Wait for a stable set of controls, including the actual price breaks.
+    const forms = () => [
+      ...document.querySelectorAll(table + ' tr.itemtr form.addbasketform')
+    ]
+    let previous
+    if (
+      !(await waitFor(() => {
+        const current = forms()
+        const stable =
+          current.length &&
+          current.length === previous?.length &&
+          current.every((form, i) => form === previous[i])
+        previous = current
+        return stable && q(table + ' tr.normal_grad a')
+      }))
+    )
+      return 'Элитан не загрузил партии с ценами. Проверьте вход в магазин'
+    const choices = []
+    for (const form of forms()) {
+      // Exclude blitz purchases, price requests, express and update buttons.
+      const add = form.querySelector('button#add_basket_button')
+      const input = form.querySelector('input.countitem[name=kolich]')
+      const lot = form.querySelector('[name=id]')?.value
+      if (
+        !lot ||
+        input?.id !== lot ||
+        !input.offsetWidth ||
+        !add?.offsetWidth ||
+        form.querySelector('[name=typebasket]')?.value !== '' ||
+        form.querySelector('[name=new_extra]')?.value !== '0'
+      )
+        continue
+      if (Number(input.value) !== 0) return 'Количество уже указано'
+      const row = form.closest('tr.itemtr')
+      const count = num(
+        row.querySelector('.listProductStock .spc1')?.textContent
+      )
+      const pack = form.querySelector('.tbpack')
+      const increment = pack ? num(pack.querySelector('span')?.textContent) : 1
+      const tiers = [
+        ...row.querySelectorAll('.listProductPrice tr.normal_grad a')
+      ].map(a => num(a.textContent))
+      const min = Math.ceil(Math.min(...tiers) / increment) * increment
+      const delay = form.querySelector('[name=term_delay]')?.value
+      if (
+        Number.isSafeInteger(count) &&
+        count >= Math.max(Math.ceil(quantity / increment) * increment, min) &&
+        Number.isSafeInteger(min) &&
+        min > 0 &&
+        Number.isSafeInteger(increment) &&
+        increment > 0
+      )
+        choices.push({
+          input,
+          add,
+          count,
+          min,
+          increment,
+          form,
+          lot,
+          days: /^\d+$/.test(delay) ? Number(delay) : null
+        })
+    }
+    if (!choices.length)
+      return 'Нет доступной складской партии с нужным количеством'
+    // An older search may lack a lot ID. For equal quantities use the
+    // parser's ranking (shortest lead time, then largest available stock).
+    const matches = choices.filter(c => c.count === available)
+    let candidates = lotId
+      ? choices.filter(c => c.lot === lotId)
+      : matches.length
+        ? matches
+        : choices
+    if (!candidates.length) return 'Выбранная партия недоступна. Обновите поиск'
+    if (candidates.length > 1) {
+      const exact = candidates.filter(
+        c => c.min <= quantity && quantity % c.increment === 0
+      )
+      if (exact.length) candidates = exact
+      if (exact.length > 1 && exact.every(c => c.days != null)) {
+        const days = Math.min(...exact.map(c => c.days))
+        const fastest = exact.filter(c => c.days === days)
+        const count = Math.max(...fastest.map(c => c.count))
+        candidates = fastest.filter(c => c.count === count)
+      }
+    }
+    if (candidates.length !== 1)
+      return 'Проверьте партию и склад Элитана вручную'
+    const choice = candidates[0]
+    field = choice.input
+    button = choice.add
+    minimum = choice.min
+    step = choice.increment
+    stock = choice.count
+    checkOffer = () =>
+      button.form === choice.form &&
+      field.form === choice.form &&
+      button.id === 'add_basket_button' &&
+      choice.form.querySelector('[name=id]')?.value === choice.lot &&
+      choice.form.querySelector('[name=typebasket]')?.value === '' &&
+      choice.form.querySelector('[name=new_extra]')?.value === '0' &&
+      /добавить\s+в\s+корзину\s*\(со склада\)/i.test(button.innerText)
+  } else if (store === 'dko_electronshik') {
+    const table = q('#item_offers')
+    const product = q('link[itemprop=url]')
+    // Keep percent encoding in sync with productKey in this isolated script.
+    const cardKey = href =>
+      href
+        .split(/[?#]/)[0]
+        .replace(/\/$/, '')
+        .replace(/%[\da-f]{2}/gi, s => s.toUpperCase())
+    if (
+      !table ||
+      table.dataset.deleted !== '0' ||
+      table.dataset.action !== 'view' ||
+      !product?.href ||
+      cardKey(product.href) !== cardKey(new URL(url).href) ||
+      table.dataset.curr_code !== 'RUR'
+    )
+      return 'Проверьте карточку Электронщика и валюту'
+    const ready = await waitFor(
+      () =>
+        table.querySelector('#offers input.offer_qty_dms[id$="-qty"]') &&
+        q('input#add_to_cart:enabled')?.offsetWidth
+    )
+    if (!ready) return 'Не удалось загрузить предложения складов'
+    button = q('input#add_to_cart')
+    const inputs = () => [
+      ...table.querySelectorAll('#offers input[id$="-qty"]')
+    ]
+    // The shared button submits every warehouse. Never clear another entry.
+    const clean = selected =>
+      inputs().every(el => el === field || Number(el.value) === 0) &&
+      [...table.querySelectorAll('#offers .dms_qty_input')].every(
+        el =>
+          el.dataset.qty_in_cart === '0' &&
+          (el === selected || Number(el.value) === 0)
+      )
+    if (!clean()) return 'Количество уже указано'
+    let offers
+    try {
+      offers = JSON.parse(table.querySelector('#offers #dms-json').textContent)
+    } catch {
+      return 'Не удалось прочитать условия складов'
+    }
+    const choices = []
+    for (const input of inputs()) {
+      const index = input.id.match(/^dms-(\d+)-qty$/)?.[1]
+      const row = input.closest('tr.dms_offer')
+      if (
+        !index ||
+        row?.id !== 'dms-offer-' + index ||
+        !input.offsetWidth ||
+        input.disabled ||
+        input.readOnly ||
+        row.classList.contains('element-invisible--seo-friendly') ||
+        /под заказ|предзаказ|нет в наличии/i.test(row.innerText)
+      )
+        continue
+      const offer = offers?.[index]
+      if (
+        !offer ||
+        ![offer.min, offer.max, offer.step].every(
+          n => Number.isSafeInteger(n) && n > 0
+        ) ||
+        !Array.isArray(offer.prices)
+      )
+        continue
+      const min = Math.ceil(offer.min / offer.step) * offer.step
+      const amount = Math.max(
+        min,
+        Math.ceil(quantity / offer.step) * offer.step
+      )
+      const count = Number(
+        row.querySelector('.offer-header-avail')?.dataset.qty
+      )
+      if (!Number.isSafeInteger(count) || amount > Math.min(offer.max, count))
+        continue
+      const tier = offer.prices.find(
+        p => p.min_qty <= amount && amount <= p.max_qty
+      )
+      const cost = Number(tier?.price)
+      if (!Number.isFinite(cost) || cost <= 0) continue
+      choices.push({
+        input,
+        index,
+        min,
+        amount,
+        count,
+        cost,
+        step: offer.step,
+        immediate: !!row.querySelector(
+          '.offer-header-dt .part_special_mark_inst'
+        )
+      })
+    }
+    const exact = choices.filter(c => c.amount === quantity)
+    const candidates = exact.length ? exact : choices
+    // Compare unit prices only for equal order quantities.
+    const immediate = exact.filter(
+      c => c.immediate && exact.every(other => c.cost <= other.cost)
+    )
+    const best = immediate.length ? immediate : candidates
+    if (best.length !== 1) return 'Выберите склад Электронщика вручную'
+    const choice = best[0]
+    field = choice.input
+    minimum = choice.min
+    step = choice.step
+    stock = choice.count
+    currentPrice = choice.cost
+    checkOffer = () => {
+      const selected = table.querySelector('#dms-offer-qty-' + choice.index)
+      return (
+        button.id === 'add_to_cart' &&
+        button.type === 'button' &&
+        button.value === 'Купить' &&
+        selected?.value === field.value &&
+        clean(selected)
+      )
+    }
   } else return 'Только вручную'
   const valid = () =>
     location.href === pageUrl &&
@@ -338,8 +675,7 @@ export async function addProduct({ store, url, quantity, price }, pageUrl) {
     !button.disabled &&
     !button.classList.contains('disabled') &&
     button.getAttribute('aria-disabled') !== 'true' &&
-    button.innerText.trim().toLowerCase() ===
-      (store === 'chipdip' ? 'добавить в корзину' : 'в корзину')
+    checkOffer()
   if (!valid()) return 'Форма недоступна. Проверьте вход и наличие'
   // The live card can impose a minimum absent from the search result.
   // Only the minimum is automatic. A larger step adjustment needs review.
@@ -367,7 +703,10 @@ export async function addProduct({ store, url, quantity, price }, pageUrl) {
   field.value = String(quantity)
   for (const type of ['input', 'change'])
     field.dispatchEvent(new Event(type, { bubbles: true }))
+  if (store === 'dko_electronshik')
+    field.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }))
   await sleep(450)
+  if (store === 'elitan' && !field.isConnected) return { refreshed: true }
   if (!valid() || field.value !== String(quantity) || !field.checkValidity())
     return 'Магазин изменил количество или условия'
   button.click()

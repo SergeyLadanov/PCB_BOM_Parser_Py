@@ -57,10 +57,56 @@ function matchesPage(expected, actual, isCart) {
   return productKey(expected) === productKey(actual)
 }
 
-async function visit(url, func, args) {
+// Elitan can display a technical warning or an alternative instead of
+// submitting the item. Only the user may act on that dialog.
+function elitanResponse(pageUrl) {
+  if (location.href !== pageUrl) return 'changed'
+  const visible = selector => document.querySelector(selector)?.offsetWidth
+  const msg = document.querySelector('.PopupMessage .PopupMsg')
+  if (msg?.offsetWidth) {
+    if (/товар добавлен в корзину/i.test(msg.innerText)) return 'success'
+    return { message: msg.innerText.trim().replace(/\s+/g, ' ').slice(0, 220) }
+  }
+  if (visible('.warning_product')) return 'warning'
+  if (visible('#parent_popup') || visible('.PopupMessageBig')) return 'dialog'
+  return 'waiting'
+}
+
+async function waitForElitan(tabId, pageUrl, status) {
+  let deadline = Date.now() + 12000
+  let prompted = false
+  while (Date.now() < deadline) {
+    const state = await inject(tabId, elitanResponse, [pageUrl])
+    if (state === 'success') {
+      if (prompted && (await chrome.tabs.get(tabId)).active) {
+        const panel = await chrome.tabs.getCurrent()
+        await chrome.tabs.update(panel.id, { active: true })
+      }
+      return {}
+    }
+    if (state?.message) return { message: 'Элитан — ' + state.message }
+    if (state === 'changed') break
+    if (!prompted && (state === 'warning' || state === 'dialog')) {
+      status.textContent = 'Ответьте на запрос Элитана в открытой карточке'
+      await chrome.tabs.update(tabId, { active: true })
+      prompted = true
+      deadline = Date.now() + 120000
+    }
+    await sleep(300)
+  }
+  return prompted
+    ? {
+        pending: true,
+        message: 'Проверьте открытое окно Элитана и выполните сверку'
+      }
+    : {}
+}
+
+async function visit(url, func, args, status) {
   const isCart = func === inspectCart
   const tab = await chrome.tabs.create({ url, active: false })
   let pageUrl
+  let keepOpen = false
   try {
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
@@ -87,9 +133,28 @@ async function visit(url, func, args) {
         // not destroy the response, nor should we close a pending request.
         try {
           result = await inject(tab.id, func, [...args, pageUrl])
+          if (!isCart && args[0].store === 'elitan') {
+            // A detached input is reported only before the first click.
+            if (result?.refreshed) {
+              status.textContent =
+                'Элитан обновил остатки. Заново проверяю партию…'
+              result = await inject(tab.id, func, [...args, pageUrl])
+              if (result?.refreshed)
+                return 'Элитан обновляет партии. Повторите позже'
+            }
+            if (result?.added) {
+              const response = await waitForElitan(tab.id, pageUrl, status)
+              keepOpen = !!response.pending
+              return { ...result, ...response }
+            }
+          }
           return result
         } finally {
-          if (!isCart && (result == null || result.added)) await sleep(2000)
+          if (
+            !isCart &&
+            (result == null || (result.added && args[0].store !== 'elitan'))
+          )
+            await sleep(2000)
         }
       }
       await sleep(250)
@@ -98,6 +163,7 @@ async function visit(url, func, args) {
   } finally {
     const current = await chrome.tabs.get(tab.id).catch(() => null)
     if (
+      !keepOpen &&
       current?.url &&
       !current.active &&
       !current.pendingUrl &&
@@ -110,7 +176,7 @@ async function visit(url, func, args) {
 async function openProduct(line, status, stopped) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await visit(line.url, addProduct, [line])
+      return await visit(line.url, addProduct, [line], status)
     } catch (error) {
       if (!(error instanceof LoadError)) return null // Click may have happened.
       if (attempt || stopped() || error.message.includes('перенаправил'))
@@ -280,10 +346,12 @@ async function fill(store, rows, feedback, stopped) {
     } catch (error) {
       reason = error.message
     }
+    if (result?.pending) reason ||= result.message
     if (reason || !items.has(key)) {
       // Keep this line out of bulk selection until the user verifies it.
       status.textContent =
-        (result?.added ? 'Нет подтверждения' : 'Нет ответа карточки') +
+        (result?.message ||
+          (result?.added ? 'Нет подтверждения' : 'Нет ответа карточки')) +
         '. Проверьте корзину перед повтором'
       row.uncertain = true
       uncertain++
@@ -320,7 +388,9 @@ async function fill(store, rows, feedback, stopped) {
   ]
     .filter(Boolean)
     .join(' ')
-  await chrome.tabs.create({ url: store.cart })
+  // Keep diagnostics visible when nothing reached Elitan's basket.
+  if (store !== stores.elitan || added || existing)
+    await chrome.tabs.create({ url: store.cart })
 }
 
 function render(store, lines, source) {

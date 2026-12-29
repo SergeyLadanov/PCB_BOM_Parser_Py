@@ -21,6 +21,31 @@ function load(name, deps = {}) {
 }
 
 const helpers = load('chipdip')
+test('all parser stores have cart access limited to the store origins', async () => {
+  const { stores } = await import('../../bom-cart-extension/stores.mjs')
+  const manifest = require('../../bom-cart-extension/manifest.json')
+  assert.deepEqual(Object.keys(stores).sort(), [...helpers.STORES].sort())
+  assert.deepEqual(
+    manifest.host_permissions.toSorted(),
+    helpers.STORES.map(key => new URL(stores[key].cart).origin + '/*').sort()
+  )
+})
+
+test('Electronshik URL encoding does not duplicate the same component', async () => {
+  const { productKey, parseLines } = await import(
+    '../../bom-cart-extension/stores.mjs'
+  )
+  const url = 'https://www.electronshik.ru/item/Тест/КТ315'
+  const encoded = new URL(url).href
+  assert.equal(productKey(url), productKey(encoded))
+  assert.notEqual(productKey(url), productKey(url + 'А'))
+  const line = { ...cartLines(...sample())[0], store: 'dko_electronshik', url }
+  assert.deepEqual(parseLines(JSON.stringify([line])), [line])
+  assert.throws(() =>
+    parseLines(JSON.stringify([line, { ...line, url: encoded }]))
+  )
+})
+
 let cartLines
 before(async () => {
   const stores = await import('../../bom-cart-extension/stores.mjs')
@@ -57,6 +82,27 @@ function sample() {
   }
   return [parts, results, selected]
 }
+
+test('Elitan keeps the selected lot and flags conflicting lots', async () => {
+  const { parseLines } = await import('../../bom-cart-extension/stores.mjs')
+  const [parts, results, selected] = sample()
+  const lotId = 'a'.repeat(32)
+  const url = 'https://www.elitan.ru/price/item410022'
+  for (const { id } of parts) {
+    delete selected.chipdip[id]
+    const item = { ...offer, url, lot_id: lotId }
+    results.elitan[id] = { offers: [item], recommended: url, match: 'exact' }
+    selected.elitan[id] = item
+  }
+  const [line] = cartLines(parts, results, selected)
+  assert.equal(line.problem, '')
+  assert.equal(parseLines(JSON.stringify([line]))[0].lotId, lotId)
+  assert.throws(() =>
+    parseLines(JSON.stringify([{ ...line, lotId: 'invalid' }]))
+  )
+  selected.elitan[2].lot_id = 'b'.repeat(32)
+  assert.match(cartLines(parts, results, selected)[0].problem, /Обновите/)
+})
 
 test('cart applies minimum and step once to summed selections', () => {
   const args = sample()

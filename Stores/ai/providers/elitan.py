@@ -125,6 +125,11 @@ def _availability(row, quantity):
             'min_lot': (minimum + step - 1) // step * step, 'step': step,
             'delivery': _plain(record.get('term_delay_string'))[:80] or None,
         }
+        # The same stock level can be quoted by several suppliers. Elitan
+        # also embeds this lot identifier in its ordinary add-to-cart form.
+        lot = record.get('id')
+        if isinstance(lot, str) and re.fullmatch(r'[0-9a-fA-F]{32}', lot):
+            offer['lot_id'] = lot
         check_quantity(offer, quantity)
         shortage = max(0, offer['required'] - count)
         rank = (shortage, delay if delay is not None else float('inf'), -count)

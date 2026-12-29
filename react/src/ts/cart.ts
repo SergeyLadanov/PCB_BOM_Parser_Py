@@ -11,6 +11,7 @@ interface CartLine {
   step: number
   price: number | null
   available: number | null
+  lotId?: string
   review: boolean
   alternative: boolean
   problem: string
@@ -36,6 +37,7 @@ export function cartLines(
       const min = offer.min_lot ?? 1
       const step = offer.step ?? 1
       const price = offer.price_from ? null : (offer.price ?? null)
+      const lotId = store === 'elitan' ? offer.lot_id : undefined
       const line: CartLine = lines.get(key) ?? {
         store,
         url: offer.url,
@@ -45,6 +47,7 @@ export function cartLines(
         min,
         step,
         price,
+        ...(lotId ? { lotId } : {}),
         available: null,
         review: false,
         alternative: false,
@@ -64,7 +67,13 @@ export function cartLines(
         lookup?.match !== 'exact'
       )
         line.review = true
-      if (!current || lookup.stale || line.min !== min || line.step !== step)
+      if (
+        !current ||
+        lookup.stale ||
+        line.min !== min ||
+        line.step !== step ||
+        line.lotId !== lotId
+      )
         line.problem = 'Обновите поиск и проверьте выбор'
       else if (
         ![min, step, part.quantity].every(n => Number.isSafeInteger(n) && n > 0)

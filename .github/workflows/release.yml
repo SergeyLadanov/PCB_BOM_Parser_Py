@@ -71,11 +71,26 @@ jobs:
           rm requirements-dev.txt
           rm static/index.html
 
-      - name: ZIP files
+      - name: Package BOM Parser
         uses: thedoctor0/zip-release@master
         with:
           type: 'zip'
           filename: 'BOM_Parser_${{ steps.version.outputs.tag }}.zip'
+
+      - name: Package browser extension
+        id: extension
+        shell: python
+        run: |
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          root = Path("bom-cart-extension")
+          version = json.loads((root / "manifest.json").read_text(encoding="utf-8"))["version"]
+          archive = shutil.make_archive(f"BOM_Cart_Extension_{version}", "zip", root_dir=root)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"archive={Path(archive).name}", file=output)
 
       - name: Create GitHub release
         uses: ncipollo/release-action@v1
@@ -83,6 +98,6 @@ jobs:
           tag: ${{ steps.version.outputs.tag }}
           commit: ${{ github.sha }}
           bodyFile: 'Release_Notes.md'
-          artifacts: 'BOM_Parser_${{ steps.version.outputs.tag }}.zip'
+          artifacts: 'BOM_Parser_${{ steps.version.outputs.tag }}.zip,${{ steps.extension.outputs.archive }}'
           artifactErrorsFailBuild: true
           prerelease: ${{ contains(steps.version.outputs.tag, '-rc') }}

@@ -103,36 +103,36 @@ export function inspectCart(url, pattern) {
     const root = document.querySelector(
       elitan ? '.main_block_content' : '#cart_content, .cart-lines'
     )
-    const rows = root?.querySelectorAll(
-      elitan ? '.basket_div tr.basket_tr' : '.cart-lines-item'
-    )
-    const count = elitan
-      ? root
-          ?.querySelector('#current_basket_select option:checked')
-          ?.textContent.match(/\((\d+)\)\s*$/)?.[1]
-      : null
-    if (count != null && Number(count) !== rows.length) return null
-    if (!rows?.length) {
-      if (elitan) {
+    let rows, cart
+    if (elitan) {
+      rows = root?.querySelectorAll('.basket_div tr.basket_tr')
+      const count = root
+        ?.querySelector('#current_basket_select option:checked')
+        ?.textContent.match(/\((\d+)\)\s*$/)?.[1]
+      if (count != null && Number(count) !== rows.length) return null
+      if (!rows?.length) {
         const message = root?.querySelector('h1 + b')?.textContent.trim()
         return count === '0' || message === 'Корзина пуста' ? items : null
       }
-      return !root &&
-        document.querySelector('h1')?.innerText.trim() === 'Корзина пуста' &&
-        document.querySelector('#items_at_cart')
-        ? items
-        : null
-    }
-    // Electronshik also publishes basket quantities grouped by unit price.
-    // Read the JSON literal only. Page globals are outside our isolated world.
-    let cart
-    if (!elitan) {
+    } else {
+      // Deleted products share the same tbody IDs and links as active ones.
+      // Only their restore button identifies them, even in an empty basket.
+      rows = Array.from(
+        root?.querySelectorAll('tbody[id^="item_line-"], .cart-lines-item') ??
+          []
+      ).filter(row => !row.querySelector('input[data-deleted="1"]'))
+      if (
+        (root?.querySelectorAll('input.cart_item_cbx').length ?? 0) !==
+        rows.length
+      )
+        return null
+      // Read only the JSON literal. The site publishes [] for an empty cart.
       const script = [...document.scripts].find(s =>
         /^\s*window\.Cart\s*=/.test(s.textContent)
       )
       if (script) {
         const json = script.textContent.match(
-          /^\s*window\.Cart\s*=\s*(\{[\s\S]*?\})\s*(?:;|$)/
+          /^\s*window\.Cart\s*=\s*(\{[\s\S]*?\}|\[\s*\])\s*(?:;|$)/
         )?.[1]
         if (!json) return null
         try {
@@ -141,6 +141,13 @@ export function inspectCart(url, pattern) {
           return null
         }
         if (cart.size !== rows.length) return null
+      }
+      if (!rows.length) {
+        const content = root ?? document
+        return content.querySelector('h1')?.innerText.trim() ===
+          'Корзина пуста' && content.querySelector('#items_at_cart')
+          ? items
+          : null
       }
     }
     for (const row of rows) {
@@ -678,7 +685,7 @@ export async function addProduct(
     checkOffer()
   if (!valid()) return 'Форма недоступна. Проверьте вход и наличие'
   // The live card can impose a minimum absent from the search result.
-  // Only the minimum is automatic. A larger step adjustment needs review.
+  // Electronshik may quote a reel of thousands for a single component.
   if (
     ![minimum, step].every(
       n => Number.isSafeInteger(n) && n >= 1 && n <= 100000
@@ -698,7 +705,10 @@ export async function addProduct(
     return 'Недостаточно на складе'
   if (price != null && Number.isFinite(currentPrice) && currentPrice > price)
     return 'Цена выросла до ' + currentPrice + ' ₽/шт.'
-  if (original >= minimum && original !== quantity)
+  if (
+    original !== quantity &&
+    (original >= minimum || store === 'dko_electronshik')
+  )
     return { suggested: quantity, minimum, step }
   field.value = String(quantity)
   for (const type of ['input', 'change'])

@@ -327,7 +327,10 @@ async function fill(store, rows, feedback, stopped) {
         showQuantity(row, suggested, minimum, step)
         row.suggested = true
         status.textContent =
-          'Шаг ' + step + ' шт. Отметьте для добавления ' + suggested + ' шт.'
+          (line.requested < minimum ? 'Минимум ' + minimum : 'Шаг ' + step) +
+          ' шт. Отметьте для добавления ' +
+          suggested +
+          ' шт.'
       } else {
         status.textContent = 'Пропущено. ' + result
       }
@@ -446,18 +449,19 @@ function render(store, lines, source) {
   })
   const selected = () =>
     rows.filter(r => r.box.checked && !r.complete && !r.line.problem)
+  const canMark = r =>
+    !r.box.disabled &&
+    !r.uncertain &&
+    !(store === stores.dko_electronshik && r.suggested)
   function updateSelection() {
     const count = selected().length
     counter.textContent = 'Выбрано ' + count + ' из ' + rows.length
-    mark.disabled = !rows.some(
-      r => !r.box.disabled && !r.uncertain && !r.box.checked
-    )
+    mark.disabled = !rows.some(r => canMark(r) && !r.box.checked)
     clear.disabled = count === 0
   }
   function selectAll(checked) {
     for (const row of rows) {
-      if (!row.box.disabled && (!checked || !row.uncertain))
-        row.box.checked = checked
+      if (checked ? canMark(row) : !row.box.disabled) row.box.checked = checked
     }
     updateSelection()
     if (store.cart) update()
@@ -515,13 +519,17 @@ function render(store, lines, source) {
           store.name +
             ' — ' +
             submit.textContent +
-            '?\nЕсли магазин требует больше, добавится минимальная партия. ' +
+            '?\n' +
+            (store === stores.dko_electronshik
+              ? 'Если склад требует больше, подтвердите количество отдельно. '
+              : 'Если магазин требует больше, добавится минимальная партия. ') +
             'Уже найденные товары будут пропущены. Заказ оформляете вы.' +
             (list.some(r => r.uncertain)
               ? '\nПроверьте, что товары без подтверждения не были добавлены ранее.'
               : '') +
             (rounded.length
-              ? '\n\nС учётом кратности\n' + rounded.join('\n')
+              ? '\n\nС учётом минимальной партии и кратности\n' +
+                rounded.join('\n')
               : '')
         ))
     )

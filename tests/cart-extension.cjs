@@ -19,6 +19,31 @@ const products = {
   elitan: 'https://www.elitan.ru/price/item410022',
   dko_electronshik: 'https://www.electronshik.ru/item/UNIROYAL/0603WAF4701T5E'
 }
+function dkoCartRow(id, href, pnid, qty) {
+  return `<tbody id="item_line-${id}"><tr class="item-${id}">
+    <td><input type="checkbox" class="cart_item_cbx" id="cart_item-${id}"
+      data-pnid="${pnid}" data-qty="${qty}"></td>
+    <td><a href="${href}">${pnid}</a></td><td>${qty} шт</td>
+    <td class="cart-lines-item-stocks buy_block_at_cart"></td>
+  </tr></tbody>`
+}
+
+function dkoTable(rows, cart) {
+  return `<script>window.Cart = ${JSON.stringify(cart)};</script>
+    <div id="cart_content"><h1>Корзина</h1><table>${rows}
+    <tfoot class="cart-lines-footer"></tfoot></table></div>`
+}
+
+const deletedDko = `<h2>Удаленные товары</h2><table class="cart-lines">
+  <tbody id="item_line-87" class="cart-lines-item"><tr>
+    <td><a href="/item/RUICHI/HC49S-8.000%20MHZ-20pF">RUICHI</a></td>
+    <td><input type="button" value="Выбрать предложения" data-deleted="1"></td>
+  </tr></tbody></table>`
+
+const emptyDko = `<script>window.Cart = [];</script>
+  <div id="cart_content"><h1>Корзина пуста</h1><div id="items_at_cart"></div>
+  ${deletedDko}</div>`
+
 function elitanRow(id, stock) {
   return (
     '<tr class="itemtr"><td class="listProductPrice"><table><tr class="normal_grad"><td>от <a href="#">2</a></td></tr></table></td>' +
@@ -185,6 +210,47 @@ test('store pages distinguish basket rows, available stock and Platan warehouse 
       null
     )
     const dkoCart = basket('dko_electronshik', products.dko_electronshik, 6)
+    await t.test(
+      'Electronshik ignores deleted products but rejects incomplete carts',
+      async () => {
+        const read = html => readBasket('dko_electronshik', html)
+        assert.deepEqual(await read(emptyDko), {})
+        assert.equal(await read(emptyDko.replace('[]', '{"other":{}}')), null)
+        assert.equal(
+          await read(emptyDko.replace('Корзина пуста', 'Корзина')),
+          null
+        )
+        assert.equal(await read(emptyDko.replace('data-deleted="1"', '')), null)
+        const url = products.dko_electronshik
+        const active = dkoTable(dkoCartRow(1, url, 'ABC', 6), {
+          ABC: { prices: { '9.50': 6 } }
+        }).replace('</div>', deletedDko + '</div>')
+        assert.deepEqual(await read(active), { [url]: 6 })
+        assert.equal(await read(active.replace('item_line-1', 'unknown')), null)
+      }
+    )
+    await t.test(
+      'Electronshik reads every product group in the cart table',
+      async () => {
+        const first = '/item/YIC/8.00M-HC49-S'
+        const second = '/item/ESPRES/ESP32-WROOM-32%20%5B4MB%5D'
+        const a = '8.00M-HC49-S (YIC)'
+        const b = 'ESP32-WROOM-32 [4MB] (ESPRES)'
+        const rows = dkoCartRow(1, first, a, 1) + dkoCartRow(2, second, b, 6)
+        const cart = {
+          [a]: { prices: { 6.83: 1 } },
+          [b]: { prices: { '372.10': 6 } }
+        }
+        const read = html =>
+          readBasket('dko_electronshik', dkoTable(html, cart))
+        assert.deepEqual(await read(rows), {
+          ['https://www.electronshik.ru' + first]: 1,
+          ['https://www.electronshik.ru' + second]: 6
+        })
+        assert.equal(await read(rows.replace('item_line-2', 'unknown')), null)
+        assert.equal(await read(rows.replace(second, '/search')), null)
+      }
+    )
     const prices =
       '<script>window.Cart = {"ABC":{"prices":{"9":4,"8":2}}};</script>'
     await t.test(
@@ -286,6 +352,34 @@ test('store pages distinguish basket rows, available stock and Platan warehouse 
     ])
       await tryAdd('elitan', products.elitan, form, false)
     const dko = forms.dko_electronshik
+    await t.test(
+      'Electronshik asks before increasing 9 pieces to a reel of 16000',
+      async () => {
+        const url = products.dko_electronshik
+        const reel = {
+          min: 16000,
+          max: 140000,
+          step: 4000,
+          prices: [{ min_qty: 16000, max_qty: 140000, price: '0.09' }]
+        }
+        body =
+          dko
+            .replace(JSON.stringify(dkoOffer), JSON.stringify(reel))
+            .replace('data-qty="100"', 'data-qty="140000"') +
+          '<script>document.onclick=()=>window.clicked=true</script>'
+        await page.goto(url)
+        const add = quantity =>
+          inject(addProduct, { store: 'dko_electronshik', url, quantity }, url)
+        assert.deepEqual(await add(9), {
+          suggested: 16000,
+          minimum: 16000,
+          step: 4000
+        })
+        assert.equal(await page.evaluate(() => !!window.clicked), false)
+        assert.equal((await add(16000)).added, 16000)
+        assert.equal(await page.evaluate(() => !!window.clicked), true)
+      }
+    )
     await t.test(
       'Electronshik ignores escape case but preserves the part number',
       async () => {
@@ -486,6 +580,14 @@ test('extension fills simulated baskets, handles bulk selection and recovers los
         return html('ok')
       }
       for (const [key, product] of Object.entries(products)) {
+        if (key === 'dko_electronshik' && url === stores[key].cart) {
+          if (!cart.has(key)) return html(emptyDko)
+          return html(
+            dkoTable(dkoCartRow(1, product, 'ABC', actual), {
+              ABC: { prices: { '9.50': actual } }
+            }).replace('</div>', deletedDko + '</div>')
+          )
+        }
         if (url === stores[key].cart)
           return html(basket(key, product, cart.has(key) ? actual : 0))
         if (url === products.elitan)

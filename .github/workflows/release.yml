@@ -35,9 +35,6 @@ jobs:
       - name: Run Python tests
         run: python -m pytest
 
-      - name: Check version
-        run: cat version.py
-
       - name: Read changelog for release build
         id: changelog_release
         uses: embedd-actions/read_changelog_action@v3
@@ -46,36 +43,68 @@ jobs:
           tag: ${{ steps.version.outputs.tag }}
 
       - name: Prepare release notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          CHANGELOG: ${{ steps.changelog_release.outputs.content }}
         run: |
-          echo "## [${{ steps.version.outputs.tag }}] - $(date +'%Y-%m-%d')" >> Release_Notes.md
-          echo "" >> Release_Notes.md
-          echo "## Изменения:" >> Release_Notes.md
-          echo "${{ steps.changelog_release.outputs.content }}" >> Release_Notes.md
+          test -n "$CHANGELOG"
+          printf '## [%s] - %s\n\n## Изменения\n%s\n' "$TAG" "$(date +%F)" "$CHANGELOG" > Release_Notes.md
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: react/package-lock.json
 
       - name: Install npm dependencies
-        run: cd react && npm install
+        run: npm ci --prefix react
+
+      - name: Run React tests
+        run: npm run test:unit --prefix react
 
       - name: Build web application
         run: npm run build --prefix ./react
 
-      - name: Remove unused
-        run: |
-          rm -r react/node_modules
-          rm -r .git
-          rm -r .github
-          rm -r .vscode
-          rm -r tests
-          rm PCB_BOM_Parser_Py.code-workspace
-          rm TestParser.py
-          rm pytest.ini
-          rm requirements-dev.txt
-          rm static/index.html
-
       - name: Package BOM Parser
-        uses: thedoctor0/zip-release@master
-        with:
-          type: 'zip'
-          filename: 'BOM_Parser_${{ steps.version.outputs.tag }}.zip'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        shell: python
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+
+          excluded = {
+              ".github", ".vscode", "tests", "TestParser.py", "pytest.ini",
+              "requirements-dev.txt", "AI_STUDIO_PLAN.md", "PCB_BOM_Parser_Py.code-workspace",
+          }
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          with ZipFile(f"BOM_Parser_{os.environ['TAG']}.zip", "w", ZIP_DEFLATED) as archive:
+              for name in tracked:
+                  if name and not excluded.intersection(Path(name).parts):
+                      archive.write(name)
+              archive.write("Release_Notes.md")
+              for asset in Path("static").iterdir():
+                  if asset.is_file() and asset.name != "index.html":
+                      archive.write(asset)
+
+      - name: Build and test Docker image from the release archive
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          context="$(mktemp -d)"
+          unzip -q "BOM_Parser_${TAG}.zip" -d "$context"
+          docker build -t bom-parser:check "$context"
+          container="$(docker run -d -p 127.0.0.1::5003 bom-parser:check)"
+          trap 'docker logs "$container"; docker rm -f "$container"' EXIT
+          url="http://$(docker port "$container" 5003/tcp)"
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors "$url/version" -o "$context/version.json"
+          jq -e --arg tag "$TAG" '.version == $tag' "$context/version.json"
+          curl -fsS "$url/" -o /dev/null
+          curl -fsS "$url/static/index.js" -o /dev/null
+          curl -fsS "$url/ai/status" | jq -e '.stores | length > 0'
 
       - name: Package browser extension
         id: extension
